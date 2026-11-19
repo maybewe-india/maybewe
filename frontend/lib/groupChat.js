@@ -5,10 +5,11 @@
 // ============================================================================
 
 import AsyncStorage from './safeStorage.js';
-import { supabase, isSupabaseConfigured } from './supabaseClient.js';
+import { supabase, isSupabaseConfigured, isValidUUID } from './supabaseClient.js';
 import { getPlaceById, getAllPlaces } from './places.js';
 import { getTripById } from './tripPlanner.js';
 import { logNotificationEvent } from './notifications.js';
+import { uploadMedia, isLocalMediaUri, deleteMedia, CANONICAL_BUCKETS } from './storage.js';
 
 const CHAT_GROUPS_KEY = '@maybewe_chat_groups_v1';
 const CHAT_MESSAGES_KEY = '@maybewe_chat_messages_v1';
@@ -280,6 +281,23 @@ export async function fetchConversations(userId = 'user-demo-priya') {
             .eq('group_id', g.id)
             .gt('created_at', row.last_read_at || '1970-01-01');
 
+          let lastMsgText = 'No messages yet';
+          if (latestMsg) {
+            if (latestMsg.message_type === 'image') {
+              lastMsgText = latestMsg.content ? `📷 ${latestMsg.content}` : '📷 Photo';
+            } else if (latestMsg.message_type === 'place_share') {
+              lastMsgText = '📍 Shared a place';
+            } else if (latestMsg.message_type === 'trip_share') {
+              lastMsgText = '✈️ Shared a trip';
+            } else if (latestMsg.message_type === 'hangout_share') {
+              lastMsgText = '🍷 Shared a meetup';
+            } else if (latestMsg.message_type === 'live_location_share') {
+              lastMsgText = '📍 Live location shared';
+            } else if (latestMsg.content) {
+              lastMsgText = latestMsg.content;
+            }
+          }
+
           conversations.push({
             id: g.id,
             name: g.name,
@@ -289,7 +307,7 @@ export async function fetchConversations(userId = 'user-demo-priya') {
             hangout_id: g.hangout_id,
             trip_id: g.trip_id,
             destination: g.description?.includes('Goa') ? 'Goa' : 'Jaipur',
-            last_message: latestMsg?.content || (latestMsg?.message_type === 'place_share' ? '📍 Shared a place' : 'No messages yet'),
+            last_message: lastMsgText,
             last_message_time: latestMsg?.created_at || g.updated_at,
             unread_count: unreadCount || 0,
             online: true,
@@ -402,9 +420,101 @@ export async function getOrCreateDirectChat(userId, targetUserId, targetUserInfo
  * 3. Get or create a dedicated group chat for a Hangout
  */
 export async function getOrCreateHangoutChat(hangoutId, creatorId = 'user-demo-priya', hangoutInfo = {}) {
+  // If Supabase is configured
+  if (isSupabaseConfigured) {
+    if (!hangoutId || !isValidUUID(hangoutId)) {
+      return { success: false, error: 'Invalid hangout identifier.', unavailable: true };
+    }
+
+    try {
+      // 1. Check if chat_groups already has a record for this hangout
+      const { data: existingGroup, error: findErr } = await supabase
+        .from('chat_groups')
+        .select('*')
+        .eq('hangout_id', hangoutId)
+        .maybeSingle();
+
+      if (!findErr && existingGroup && isValidUUID(existingGroup.id)) {
+        return { success: true, ...existingGroup };
+      }
+
+      // 2. Try RPC get_or_create_hangout_chat
+      const { data: rpcGroupId, error: rpcErr } = await supabase.rpc('get_or_create_hangout_chat', {
+        p_hangout_id: hangoutId,
+      });
+
+      if (!rpcErr && rpcGroupId && isValidUUID(rpcGroupId)) {
+        const { data: groupData } = await supabase
+          .from('chat_groups')
+          .select('*')
+          .eq('id', rpcGroupId)
+          .maybeSingle();
+
+        if (groupData) {
+          return { success: true, ...groupData };
+        }
+        return {
+          success: true,
+          id: rpcGroupId,
+          name: hangoutInfo.title || 'Hangout Group Chat',
+          hangout_id: hangoutId,
+        };
+      }
+
+      // 3. Fallback: resolve authenticated creator ID and create chat group directly
+      let effectiveCreator = (creatorId && isValidUUID(creatorId)) ? creatorId : null;
+      if (!effectiveCreator) {
+        try {
+          const authUserRes = await supabase.auth.getUser();
+          if (authUserRes?.data?.user?.id && isValidUUID(authUserRes.data.user.id)) {
+            effectiveCreator = authUserRes.data.user.id;
+          }
+        } catch {}
+      }
+
+      if (effectiveCreator && isValidUUID(effectiveCreator)) {
+        const { data: createdGroup, error: createErr } = await supabase
+          .from('chat_groups')
+          .insert([
+            {
+              name: hangoutInfo.title || 'Hangout Group Chat',
+              description: hangoutInfo.description || 'Spontaneous meetup coordination',
+              creator_id: effectiveCreator,
+              hangout_id: hangoutId,
+              is_direct: false,
+              destination: hangoutInfo.destination || 'Goa',
+            },
+          ])
+          .select()
+          .single();
+
+        if (!createErr && createdGroup) {
+          await supabase.from('chat_group_members').insert([
+            {
+              group_id: createdGroup.id,
+              user_id: effectiveCreator,
+              role: 'admin',
+            },
+          ]);
+          return { success: true, ...createdGroup };
+        }
+      }
+
+      return {
+        success: false,
+        error: 'Unable to resolve or create group chat for this hangout.',
+        unavailable: true,
+      };
+    } catch (err) {
+      console.warn('Error resolving hangout chat in Supabase:', err);
+      return { success: false, error: err.message, unavailable: true };
+    }
+  }
+
+  // Demo fallback — strictly when Supabase is NOT configured
   const groups = await getStoredGroups();
   const existing = groups.find((g) => g.hangout_id === hangoutId);
-  if (existing) return existing;
+  if (existing) return { success: true, ...existing };
 
   const newGroup = {
     id: `group-hangout-${hangoutId}`,
@@ -443,7 +553,7 @@ export async function getOrCreateHangoutChat(hangoutId, creatorId = 'user-demo-p
     messageType: 'system',
   });
 
-  return newGroup;
+  return { success: true, ...newGroup };
 }
 
 /**
@@ -453,6 +563,9 @@ export async function getOrCreateHangoutChat(hangoutId, creatorId = 'user-demo-p
 export async function fetchGroupMessages(groupId, { limit = 50, before = null } = {}) {
   // If Supabase is connected
   if (isSupabaseConfigured && groupId) {
+    if (!isValidUUID(groupId)) {
+      return [];
+    }
     try {
       let query = supabase
         .from('chat_messages')
@@ -481,7 +594,7 @@ export async function fetchGroupMessages(groupId, { limit = 50, before = null } 
       }
 
       const { data, error } = await query;
-      if (!error && data && data.length > 0) {
+      if (!error && Array.isArray(data)) {
         return data.map((m) => ({
           ...m,
           sender_name: m.sender?.name || 'Traveler',
@@ -627,6 +740,48 @@ export async function sendChatMessage({
 
   // If Supabase is connected
   if (isSupabaseConfigured && senderId && senderId !== 'system') {
+    if (!isValidUUID(groupId)) {
+      return {
+        success: false,
+        error: 'Cannot send message to an invalid conversation identifier in production.',
+      };
+    }
+    if (!isValidUUID(senderId)) {
+      return {
+        success: false,
+        error: 'Cannot send message from an invalid user identifier in production.',
+      };
+    }
+
+    // 1. Upload local attachment to 'chat-media' bucket pre-flight to prevent broken image messages
+    let uploadedStoragePath = null;
+    if (attachmentUrl && isLocalMediaUri(attachmentUrl)) {
+      const uploadRes = await uploadMedia({
+        uri: attachmentUrl,
+        bucket: CANONICAL_BUCKETS.CHAT_MEDIA,
+        userId: senderId,
+        channelId: groupId,
+        prefix: 'chat',
+      });
+      if (!uploadRes.success) {
+        return {
+          success: false,
+          error: `Failed to upload photo attachment: ${uploadRes.error}`,
+        };
+      }
+      attachmentUrl = uploadRes.url;
+      newMsg.attachment_url = uploadRes.url;
+      uploadedStoragePath = uploadRes.path;
+    }
+
+    // Guard: Remote database must never store local file:// paths
+    if (newMsg.attachment_url && isLocalMediaUri(newMsg.attachment_url)) {
+      return {
+        success: false,
+        error: 'Local device file paths cannot be persisted to remote chat history.',
+      };
+    }
+
     try {
       const { data, error } = await supabase
         .from('chat_messages')
@@ -636,10 +791,10 @@ export async function sendChatMessage({
             sender_id: senderId,
             content: newMsg.content,
             message_type: newMsg.message_type,
-            reply_to_id: newMsg.reply_to_id,
-            shared_place_id: newMsg.shared_place_id,
-            shared_trip_id: newMsg.shared_trip_id,
-            shared_hangout_id: newMsg.shared_hangout_id,
+            reply_to_id: isValidUUID(newMsg.reply_to_id) ? newMsg.reply_to_id : null,
+            shared_place_id: isValidUUID(newMsg.shared_place_id) ? newMsg.shared_place_id : null,
+            shared_trip_id: isValidUUID(newMsg.shared_trip_id) ? newMsg.shared_trip_id : null,
+            shared_hangout_id: isValidUUID(newMsg.shared_hangout_id) ? newMsg.shared_hangout_id : null,
             attachment_url: newMsg.attachment_url,
             metadata: newMsg.metadata,
           },
@@ -649,13 +804,114 @@ export async function sendChatMessage({
 
       if (!error && data) {
         newMsg.id = data.id;
+
+        // Cache to local message store for offline view
+        try {
+          const messagesMap = await getStoredMessagesMap();
+          if (!messagesMap[groupId]) messagesMap[groupId] = [];
+          messagesMap[groupId].push(newMsg);
+          await AsyncStorage.setItem(CHAT_MESSAGES_KEY, JSON.stringify(messagesMap));
+
+          // Update group updated_at
+          const groups = await getStoredGroups();
+          const groupIdx = groups.findIndex((g) => g.id === groupId);
+          if (groupIdx !== -1) {
+            groups[groupIdx].updated_at = newMsg.created_at;
+            await AsyncStorage.setItem(CHAT_GROUPS_KEY, JSON.stringify(groups));
+          }
+        } catch {}
+
+        // Dispatch notification for non-system messages to real group members
+        try {
+          if (isSupabaseConfigured && isValidUUID(groupId)) {
+            const { data: memberRows } = await supabase
+              .from('chat_group_members')
+              .select('user_id')
+              .eq('group_id', groupId)
+              .neq('user_id', senderId);
+
+            if (memberRows && memberRows.length > 0) {
+              const groups = await getStoredGroups();
+              const groupIdx = groups.findIndex((g) => g.id === groupId);
+              const groupName = groupIdx !== -1 ? groups[groupIdx]?.name : 'Chat Circle';
+
+              for (const member of memberRows) {
+                if (member.user_id && isValidUUID(member.user_id)) {
+                  await logNotificationEvent({
+                    userId: member.user_id,
+                    actorId: senderId,
+                    type: replyToId ? 'chat_reply' : 'chat_message',
+                    entityId: newMsg.id,
+                    title: `New message in ${groupName}`,
+                    message: newMsg.content?.slice(0, 100) || 'Sent a new message.',
+                    data: {
+                      group_id: groupId,
+                      group_name: groupName,
+                      sender_name: senderName,
+                      message_type: messageType,
+                    },
+                  });
+                }
+              }
+            }
+          }
+        } catch (notifErr) {
+          console.warn('Group chat notification dispatch error:', notifErr);
+        }
+
+        return { success: true, data: newMsg, ...newMsg };
+      }
+
+      if (error) {
+        console.warn('Supabase sendChatMessage error:', error);
+
+        // Orphan cleanup: delete uploaded media if message insertion failed
+        if (uploadedStoragePath) {
+          try {
+            await deleteMedia({
+              bucket: CANONICAL_BUCKETS.CHAT_MEDIA,
+              path: uploadedStoragePath,
+              userId: senderId,
+            });
+          } catch (cleanupErr) {
+            console.warn('[Storage] Orphan cleanup error in groupChat:', cleanupErr.message);
+          }
+        }
+
+        const isRls = error.code === '42501' ||
+          error.message?.toLowerCase().includes('row-level security') ||
+          error.message?.toLowerCase().includes('policy');
+        return {
+          success: false,
+          error: isRls
+            ? 'Identity verification is required to send messages.'
+            : (error.message || 'Failed to send message.'),
+          isVerificationRequired: isRls,
+          code: error.code,
+        };
       }
     } catch (err) {
-      console.warn('Supabase sendChatMessage error, continuing with local persistence:', err);
+      console.warn('Supabase sendChatMessage exception:', err);
+
+      // Orphan cleanup on exception
+      if (uploadedStoragePath) {
+        try {
+          await deleteMedia({
+            bucket: CANONICAL_BUCKETS.CHAT_MEDIA,
+            path: uploadedStoragePath,
+            userId: senderId,
+          });
+        } catch {}
+      }
+
+      return {
+        success: false,
+        error: err.message || 'Network error sending chat message.',
+      };
     }
   }
 
-  // Save to local message store
+  // Demo fallback — strictly when Supabase is NOT configured OR system message
   const messagesMap = await getStoredMessagesMap();
   if (!messagesMap[groupId]) messagesMap[groupId] = [];
   messagesMap[groupId].push(newMsg);
@@ -669,14 +925,14 @@ export async function sendChatMessage({
     await AsyncStorage.setItem(CHAT_GROUPS_KEY, JSON.stringify(groups));
   }
 
-  // Dispatch notification for non-system messages
+  // Dispatch notification for non-system messages in demo mode
   if (senderId !== 'system') {
     try {
       await logNotificationEvent({
-        recipient_id: 'group_members',
-        actor_id: senderId,
+        userId: 'user-demo-priya',
+        actorId: senderId,
         type: replyToId ? 'chat_reply' : 'chat_message',
-        entity_id: newMsg.id,
+        entityId: newMsg.id,
         data: {
           group_id: groupId,
           group_name: groups[groupIdx]?.name || 'Chat',
@@ -686,7 +942,7 @@ export async function sendChatMessage({
     } catch (err) {}
   }
 
-  return newMsg;
+  return { success: true, data: newMsg, isDemo: true, ...newMsg };
 }
 
 /**
@@ -694,8 +950,28 @@ export async function sendChatMessage({
  * Enforces ownership authorization: only sender can delete own message
  */
 export async function deleteChatMessage(messageId, userId = 'user-demo-priya') {
-  const messagesMap = await getStoredMessagesMap();
+  let supabaseDeleted = false;
+  if (isSupabaseConfigured && userId) {
+    try {
+      const { data, error } = await supabase
+        .from('chat_messages')
+        .delete()
+        .eq('id', messageId)
+        .eq('sender_id', userId)
+        .select();
 
+      if (error) {
+        console.warn('Supabase deleteChatMessage error:', error);
+        throw new Error(error.message || 'Failed to delete message from server.');
+      }
+      supabaseDeleted = true;
+    } catch (err) {
+      if (err.message?.includes('Failed to delete')) throw err;
+      console.warn('Supabase delete exception:', err);
+    }
+  }
+
+  const messagesMap = await getStoredMessagesMap();
   let targetGroupId = null;
   let targetMsg = null;
 
@@ -708,23 +984,17 @@ export async function deleteChatMessage(messageId, userId = 'user-demo-priya') {
     }
   }
 
-  if (!targetMsg) {
+  if (targetMsg) {
+    // Authorization check
+    if (targetMsg.sender_id !== userId) {
+      throw new Error('Unauthorized: You can only delete your own messages');
+    }
+
+    // Remove message or mask content
+    messagesMap[targetGroupId] = messagesMap[targetGroupId].filter((m) => m.id !== messageId);
+    await AsyncStorage.setItem(CHAT_MESSAGES_KEY, JSON.stringify(messagesMap));
+  } else if (!supabaseDeleted && !isSupabaseConfigured) {
     throw new Error('Message not found');
-  }
-
-  // Authorization check
-  if (targetMsg.sender_id !== userId) {
-    throw new Error('Unauthorized: You can only delete your own messages');
-  }
-
-  // Remove message or mask content
-  messagesMap[targetGroupId] = messagesMap[targetGroupId].filter((m) => m.id !== messageId);
-  await AsyncStorage.setItem(CHAT_MESSAGES_KEY, JSON.stringify(messagesMap));
-
-  if (isSupabaseConfigured) {
-    try {
-      await supabase.from('chat_messages').delete().eq('id', messageId).eq('sender_id', userId);
-    } catch (err) {}
   }
 
   return { success: true, deleted_id: messageId };
@@ -838,7 +1108,7 @@ export async function searchConversations(userId, queryText = '') {
  * Safely manages Supabase Realtime channel subscription with unmount cleanup
  */
 export function subscribeToChatGroup(groupId, { onNewMessage, onReaction, onRead, onMemberChange } = {}) {
-  if (isSupabaseConfigured && groupId) {
+  if (isSupabaseConfigured && groupId && isValidUUID(groupId)) {
     const channelName = `group_chat_${groupId}`;
     const channel = supabase
       .channel(channelName)

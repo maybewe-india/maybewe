@@ -11,7 +11,9 @@ import {
   Dimensions,
   Platform,
   ActivityIndicator,
+  Alert,
 } from 'react-native';
+import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../lib/themeContext.jsx';
@@ -48,6 +50,7 @@ export default function CreateHangoutModal({
   initialPlace = null,
   currentUser = null,
 }) {
+  const router = useRouter();
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
 
@@ -100,7 +103,7 @@ export default function CreateHangoutModal({
     setSubmitting(true);
 
     try {
-      const created = await createHangout({
+      const res = await createHangout({
         creatorId: currentUser?.id || 'current-user',
         creatorName: currentUser?.name || 'Traveler',
         title,
@@ -112,10 +115,38 @@ export default function CreateHangoutModal({
         invitedMembers: selectedMembers,
       });
 
+      if (res?.success === false) {
+        if (res.isVerificationRequired) {
+          Alert.alert(
+            'Identity Verification Required',
+            'You must verify your government ID and selfie before creating a meetup or hangout.',
+            [
+              { text: 'Later', style: 'cancel' },
+              { text: 'Verify Now', onPress: () => { onClose(); router.push('/(auth)/verification'); } },
+            ]
+          );
+        } else {
+          setErrorMsg(res.error || 'Could not create hangout.');
+        }
+        return;
+      }
+
+      const created = res?.data || res;
       if (onCreated) onCreated(created);
       onClose();
     } catch (err) {
-      setErrorMsg(err.message || 'Could not create hangout.');
+      if (err.isVerificationRequired || err.code === '42501') {
+        Alert.alert(
+          'Identity Verification Required',
+          'You must verify your government ID and selfie before creating a meetup or hangout.',
+          [
+            { text: 'Later', style: 'cancel' },
+            { text: 'Verify Now', onPress: () => { onClose(); router.push('/(auth)/verification'); } },
+          ]
+        );
+      } else {
+        setErrorMsg(err.message || 'Could not create hangout.');
+      }
     } finally {
       setSubmitting(false);
     }

@@ -3,7 +3,10 @@
     "name": "MaybeWe",
     "slug": "solo-traveler",
     "version": "1.0.0",
-    "scheme": "solo-traveler",
+    "scheme": [
+      "maybewe",
+      "solo-traveler"
+    ],
     "orientation": "portrait",
     "icon": "./frontend/assets/icon.png",
     "userInterfaceStyle": "light",
@@ -11,8 +14,13 @@
       "supportsTablet": true,
       "infoPlist": {
         "NSCameraUsageDescription": "Allow MaybeWe to capture your verification selfie to build community trust.",
-        "NSPhotoLibraryUsageDescription": "Allow MaybeWe to select profile and travel history photos.",
-        "NSLocationWhenInUseUsageDescription": "Allow MaybeWe to share your meeting spot with confirmed connections."
+        "NSPhotoLibraryUsageDescription": "Allow MaybeWe to select profile, travel history, and chat photos to share with your connections.",
+        "NSLocationWhenInUseUsageDescription": "Allow MaybeWe to share your meeting spot with confirmed connections.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Allow MaybeWe to share your location with your confirmed companion even when the app is in the background.",
+        "NSLocationAlwaysUsageDescription": "Allow MaybeWe to share your location with your confirmed companion in the background.",
+        "UIBackgroundModes": [
+          "location"
+        ]
       }
     },
     "android": {
@@ -26,8 +34,12 @@
         "android.permission.CAMERA",
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_IMAGES",
         "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_LOCATION",
         "android.permission.RECORD_AUDIO"
       ],
       "package": "com.anonymous.solotraveler"
@@ -52,17 +64,29 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Allow MaybeWe to access photos for your profile and travel history."
+          "photosPermission": "Allow MaybeWe to access photos for your profile, travel history, and chat sharing."
         }
       ],
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Allow MaybeWe to share your meeting location with trusted connections."
+          "locationWhenInUsePermission": "Allow MaybeWe to share your meeting location with trusted connections.",
+          "locationAlwaysAndWhenInUsePermission": "Allow MaybeWe to share your location with your companion even when the app is in the background.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
         }
       ],
       "expo-font",
       "expo-web-browser"
-    ]
+    ],
+    "extra": {
+      "router": {
+        "root": "./frontend/app"
+      },
+      "eas": {
+        "projectId": "2f4ff259-267f-477f-b97e-6384c9b1ae55"
+      }
+    },
+    "owner": "maybewe26s-team"
   }
 }

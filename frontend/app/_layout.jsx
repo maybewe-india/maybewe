@@ -21,20 +21,24 @@ function AuthRouteGuard({ children }) {
   const { session, user, profile, isLoading, isPasswordRecovery, hasAgreedToGuidelines } = useAuth();
   const segments = useSegments();
   const router = useRouter();
-  const searchParams = useGlobalSearchParams();
+
 
   useEffect(() => {
     if (isLoading) return;
 
-    // Allow QA showcase tester or explicit preview mode from Test Navigator
-    const isPreviewMode = searchParams?.preview === 'true';
+    // Allow dedicated showcase screen strictly in local development
+
     const firstSegment = segments[0] || '';
     const inAuthGroup = firstSegment === '(auth)';
     const inShowcase = firstSegment === 'showcase';
 
-    if (inShowcase || isPreviewMode) return;
+    if (__DEV__ && inShowcase) return;
 
     const currentSubRoute = segments[1] || '';
+
+    // Allow dedicated auth callback route to manage its own completion and navigation
+    const isAuthCallback = firstSegment === 'auth' && (currentSubRoute === 'callback' || segments.join('/') === 'auth/callback');
+    if (isAuthCallback) return;
 
     // CRITICAL: When on reset-password or in password recovery mode, do NOT redirect to verification, tabs, or login!
     if (currentSubRoute === 'reset-password' || isPasswordRecovery) {
@@ -94,7 +98,7 @@ function AuthRouteGuard({ children }) {
         router.replace('/(auth)/welcome');
       }
     }
-  }, [session, user, profile, isLoading, isPasswordRecovery, hasAgreedToGuidelines, segments, searchParams]);
+  }, [session, user, profile, isLoading, isPasswordRecovery, hasAgreedToGuidelines, segments]);
 
   return children;
 }
@@ -132,7 +136,7 @@ export default function RootLayout() {
         document.head.appendChild(link);
       }
 
-      const styleId = 'solo-traveler-global-style';
+      const styleId = 'maybewe-global-style';
       if (!document.getElementById(styleId)) {
         const style = document.createElement('style');
         style.id = styleId;
@@ -167,6 +171,14 @@ export default function RootLayout() {
           }
           *:focus {
             outline: none !important;
+          }
+
+          /* Suppress browser-native password reveal and clear controls (e.g. Edge, IE) to prevent duplicate eye icons on web */
+          input::-ms-reveal,
+          input::-ms-clear {
+            display: none !important;
+            width: 0 !important;
+            height: 0 !important;
           }
 
           /* Force all React Native Web background images and image wrappers to cover 100% width and height */
@@ -275,6 +287,12 @@ export default function RootLayout() {
                   />
                   <Stack.Screen
                     name="showcase"
+                    options={{
+                      headerShown: false,
+                    }}
+                  />
+                  <Stack.Screen
+                    name="auth/callback"
                     options={{
                       headerShown: false,
                     }}

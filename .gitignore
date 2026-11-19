@@ -43,3 +43,17 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Backups and database snapshots
+backups/
+
+# Supabase CLI local metadata and connection cache
+supabase/.temp/
+
+# Scratch & temporary testing scripts
+scratch/
+
+# Archives & directory listings
+*.zip
+filelist.txt
+

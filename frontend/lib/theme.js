@@ -303,7 +303,7 @@ export const LIGHT_COLORS = {
   isDark: false,
 
   // ─── Background & Surface tokens (light warm ivory & pearl) ───
-  background: '#FFFDFC',
+  background: '#F6F8FB',
   backgroundSecondary: '#FBF8F3',
   surface: '#FFFDFC',
   surfaceElevated: '#FFFFFF',

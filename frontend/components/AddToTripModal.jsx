@@ -13,11 +13,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { COLORS, RADII, FONTS } from '../lib/theme';
 import { useTheme } from '../lib/themeContext';
-import { loadTripItinerary, saveTripItinerary, TIME_SLOTS } from '../lib/tripPlanner';
+import { useAuth } from '../lib/authContext';
+import { getUserTrips, loadTripItinerary, saveTripItinerary, TIME_SLOTS } from '../lib/tripPlanner';
 import { formatINR } from '../lib/budget';
 import PrimaryButton from './ui/PrimaryButton';
-
-const TRIPS_STORAGE_KEY = '@solo_traveler_stored_trips';
 
 export default function AddToTripModal({
   visible,
@@ -27,6 +26,7 @@ export default function AddToTripModal({
 }) {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
+  const { user } = useAuth();
 
   const [trips, setTrips] = useState([]);
   const [selectedTripId, setSelectedTripId] = useState(null);
@@ -38,25 +38,25 @@ export default function AddToTripModal({
     if (visible) {
       loadTrips();
     }
-  }, [visible]);
+  }, [visible, user?.id]);
 
   const loadTrips = async () => {
     try {
-      const raw = await AsyncStorage.getItem(TRIPS_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        const active = parsed.filter((t) => t.status === 'active');
-        setTrips(active);
-        if (active.length > 0) {
-          // Pre-select trip matching destination if available
-          const matching = active.find((t) =>
-            (t.destination || '').toLowerCase().includes((place?.destination || '').toLowerCase())
-          );
-          setSelectedTripId(matching ? matching.id : active[0].id);
-        }
+      const fetchedTrips = await getUserTrips(user?.id);
+      const active = (fetchedTrips || []).filter((t) => t.status === 'active');
+      setTrips(active);
+      if (active.length > 0) {
+        // Pre-select trip matching destination if available
+        const matching = active.find((t) =>
+          (t.destination || '').toLowerCase().includes((place?.destination || '').toLowerCase())
+        );
+        setSelectedTripId(matching ? matching.id : active[0].id);
+      } else {
+        setSelectedTripId(null);
       }
     } catch {
-      // Silent
+      setTrips([]);
+      setSelectedTripId(null);
     }
   };
 

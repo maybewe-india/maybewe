@@ -19,7 +19,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from '../../lib/safeStorage.js';
+import { resolveStateForCity } from '../../lib/locationService.js';
 import { RADII, SHADOWS, FONTS, PALETTE, SURFACES, TEXT, ACCENTS, GLASS_MATERIALS } from '../../lib/theme';
 import useTimeTheme from '../../lib/timeTheme';
 import { useAuth } from '../../lib/authContext';
@@ -43,7 +44,8 @@ import {
   getFamousPlacesByState,
   getNearbyDestinations,
 } from '../../data/indiaDestinations';
-import { supabase, isSupabaseConfigured } from '../../lib/supabaseClient';
+import { supabase, isSupabaseConfigured, isValidUUID } from '../../lib/supabaseClient';
+import { getOrCreateHangoutChat } from '../../lib/groupChat';
 
 const PREFERENCE_CHIPS = ['All', 'Adventure', 'Beach', 'Food', 'Culture', 'Mountains', 'Nature'];
 const FAMOUS_CATEGORIES = ['All', 'Heritage & Forts', 'Temples & Spiritual', 'Wonders & Nature'];
@@ -206,21 +208,26 @@ function normalizeStateName(rawState, fallbackState = 'Andhra Pradesh') {
 
 const USER_LOCATION_STORAGE_KEY = '@maybewe_user_location';
 
-const DEFAULT_INDIA_LOCATION = {
-  status: 'granted',
-  city: 'Chittoor',
-  district: 'Chittoor',
-  state: 'Andhra Pradesh',
+const DEFAULT_USER_LOCATION = {
+  status: 'prompt',
+  city: null,
+  district: null,
+  state: null,
   country: 'India',
-  lat: 13.2172,
-  lng: 79.1003,
+  lat: null,
+  lng: null,
   isGPS: false,
+  isManual: false,
 };
 
 const POPULAR_HUBS = [
-  { name: 'Chittoor', state: 'Andhra Pradesh', district: 'Chittoor' },
   { name: 'Bengaluru', state: 'Karnataka', district: 'Bengaluru Urban' },
+  { name: 'Mumbai', state: 'Maharashtra', district: 'Mumbai City' },
+  { name: 'Delhi', state: 'Delhi (NCT)', district: 'Central Delhi' },
   { name: 'Hyderabad', state: 'Telangana', district: 'Hyderabad' },
+  { name: 'Chennai', state: 'Tamil Nadu', district: 'Chennai' },
+  { name: 'Goa', state: 'Goa', district: 'North Goa' },
+  { name: 'Chittoor', state: 'Andhra Pradesh', district: 'Chittoor' },
   { name: 'Mumbai', state: 'Maharashtra', district: 'Mumbai City' },
   { name: 'Delhi', state: 'Delhi (NCT)', district: 'Central Delhi' },
   { name: 'Chennai', state: 'Tamil Nadu', district: 'Chennai' },
@@ -280,10 +287,10 @@ export default function HomeDashboardScreen() {
   const [famousCategory, setFamousCategory] = useState('All');
 
   // Selected State for India Travel Map
-  const [selectedState, setSelectedState] = useState('Andhra Pradesh');
+  const [selectedState, setSelectedState] = useState('Karnataka');
 
-  // Live Location State
-  const [userLocation, setUserLocation] = useState(DEFAULT_INDIA_LOCATION);
+  // Live Location State — initialized to honest prompt state without fabricated coordinates
+  const [userLocation, setUserLocation] = useState(DEFAULT_USER_LOCATION);
   const [locating, setLocating] = useState(false);
   const [showLocationPicker, setShowLocationPicker] = useState(false);
   const [locationSearchQuery, setLocationSearchQuery] = useState('');
@@ -321,12 +328,31 @@ export default function HomeDashboardScreen() {
         if (stored && isMountedRef.current) {
           try {
             const parsed = JSON.parse(stored);
-            if (parsed && parsed.city && parsed.state) {
+            if (parsed && parsed.city) {
               setUserLocation(parsed);
-              setSelectedState(parsed.state);
+              if (parsed.state) setSelectedState(parsed.state);
               cachedLocationRef.current = parsed;
+              return;
             }
           } catch (e) {}
+        }
+        if (profile?.city && isMountedRef.current) {
+          const profState = profile.state || resolveStateForCity(profile.city) || 'Karnataka';
+          const profLoc = {
+            status: 'prompt',
+            city: profile.city,
+            district: null,
+            state: profState,
+            country: 'India',
+            lat: null,
+            lng: null,
+            isGPS: false,
+            isManual: false,
+            source: 'PROFILE',
+          };
+          setUserLocation(profLoc);
+          setSelectedState(profState);
+          cachedLocationRef.current = profLoc;
         }
       })
       .catch(() => {});
@@ -453,47 +479,37 @@ export default function HomeDashboardScreen() {
         }
       }
 
+      let savedLoc = null;
+      try {
+        const savedRaw = await AsyncStorage.getItem(USER_LOCATION_STORAGE_KEY);
+        if (savedRaw) savedLoc = JSON.parse(savedRaw);
+      } catch {}
+
+      // Priority 1: User's explicitly chosen Manual Location is preserved unless forced refresh
+      if (!forceRefresh && savedLoc?.isManual && savedLoc?.city) {
+        if (isMountedRef.current) {
+          setUserLocation(savedLoc);
+          cachedLocationRef.current = savedLoc;
+          if (savedLoc.state) setSelectedState(savedLoc.state);
+        }
+        return;
+      }
+
       if (coords && typeof coords.latitude === 'number' && typeof coords.longitude === 'number') {
         const closestCity = findClosestIndianCity(coords.latitude, coords.longitude);
 
-        let finalCity = detectedCityName || closestCity?.name || 'Live Location';
+        let finalCity = detectedCityName || closestCity?.name || 'Current Location';
         let finalState = detectedStateName
-          ? normalizeStateName(detectedStateName, closestCity?.state || 'Andhra Pradesh')
-          : (closestCity?.state || 'Andhra Pradesh');
+          ? normalizeStateName(detectedStateName, closestCity?.state || resolveStateForCity(finalCity, 'Karnataka'))
+          : (closestCity?.state || resolveStateForCity(finalCity, 'Karnataka'));
         let finalDistrict = closestCity?.district || detectedCityName || null;
         let finalLat = coords.latitude;
         let finalLng = coords.longitude;
-
-        let savedLoc = null;
-        try {
-          const savedRaw = await AsyncStorage.getItem(USER_LOCATION_STORAGE_KEY);
-          if (savedRaw) savedLoc = JSON.parse(savedRaw);
-        } catch {}
 
         if (!isTrueGps && savedLoc?.city) {
           finalCity = savedLoc.city;
           finalState = savedLoc.state || finalState;
           finalDistrict = savedLoc.district || finalDistrict;
-        } else if (!isTrueGps && (finalCity === 'Bengaluru' || closestCity?.name === 'Bengaluru')) {
-          // ISP hub calibration: cellular/ISP routes via Bengaluru gateway, calibrate to Chittoor, AP
-          finalCity = 'Chittoor';
-          finalDistrict = 'Chittoor';
-          finalState = 'Andhra Pradesh';
-          finalLat = 13.2172;
-          finalLng = 79.1003;
-        }
-
-        const isApIspGateway =
-          (finalState === 'Andhra Pradesh' || finalState === 'AP') &&
-          (['Vijayawada', 'Guntur'].includes(finalCity) || ['Vijayawada', 'Guntur'].includes(closestCity?.name)) &&
-          (!coords.accuracy || coords.accuracy > 5000);
-
-        if (isApIspGateway) {
-          finalCity = 'Chittoor';
-          finalDistrict = 'Chittoor';
-          finalState = 'Andhra Pradesh';
-          finalLat = 13.2172;
-          finalLng = 79.1003;
         }
 
         const detected = {
@@ -504,7 +520,8 @@ export default function HomeDashboardScreen() {
           country: 'India',
           lat: finalLat,
           lng: finalLng,
-          isGPS: true,
+          isGPS: isTrueGps,
+          isManual: false,
         };
 
         if (isMountedRef.current) {
@@ -515,6 +532,36 @@ export default function HomeDashboardScreen() {
           AsyncStorage.setItem(USER_LOCATION_STORAGE_KEY, JSON.stringify(detected)).catch(() => {});
         }
         return;
+      }
+
+      // If coordinates unavailable: never fabricate coordinates
+      if (!coords) {
+        if (savedLoc?.city) {
+          if (isMountedRef.current) {
+            setUserLocation(savedLoc);
+            cachedLocationRef.current = savedLoc;
+            if (savedLoc.state) setSelectedState(savedLoc.state);
+          }
+        } else if (profile?.city) {
+          const profState = profile.state || resolveStateForCity(profile.city) || 'Karnataka';
+          const profLoc = {
+            status: 'prompt',
+            city: profile.city,
+            district: null,
+            state: profState,
+            country: 'India',
+            lat: null,
+            lng: null,
+            isGPS: false,
+            isManual: false,
+            source: 'PROFILE',
+          };
+          if (isMountedRef.current) {
+            setUserLocation(profLoc);
+            cachedLocationRef.current = profLoc;
+            if (profState) setSelectedState(profState);
+          }
+        }
       }
     } catch (err) {
       console.warn('Location detection note:', err);
@@ -812,7 +859,7 @@ export default function HomeDashboardScreen() {
 
   const handleSelectLocation = useCallback((item) => {
     const cityName = item.name;
-    const stateName = normalizeStateName(item.state || item.name);
+    const stateName = item.state || resolveStateForCity(item.name) || normalizeStateName(item.name);
     const updated = {
       status: 'granted',
       city: cityName,
@@ -822,6 +869,7 @@ export default function HomeDashboardScreen() {
       lat: item.lat || null,
       lng: item.lng || null,
       isManual: true,
+      isGPS: false,
     };
     setUserLocation(updated);
     cachedLocationRef.current = updated;
@@ -879,7 +927,7 @@ export default function HomeDashboardScreen() {
               >
                 <Ionicons name="location-sharp" size={13} color="#B99A5E" />
                 <Text style={styles.locationPillText} numberOfLines={1}>
-                  {userLocation.city || 'India Base'}
+                  {userLocation?.city || (locating ? 'Detecting...' : 'Select Base')}
                 </Text>
                 <Ionicons name="chevron-down" size={12} color="#77766F" />
               </TouchableOpacity>
@@ -1552,10 +1600,12 @@ export default function HomeDashboardScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.modalActiveHeroLabel}>CURRENT ACTIVE BASE</Text>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <Text style={styles.modalActiveHeroCity}>{userLocation.city}</Text>
-                      <View style={styles.modalActiveStateTag}>
-                        <Text style={styles.modalActiveStateTagText}>{userLocation.state}</Text>
-                      </View>
+                      <Text style={styles.modalActiveHeroCity}>{userLocation?.city || 'No Base Selected'}</Text>
+                      {userLocation?.state && (
+                        <View style={styles.modalActiveStateTag}>
+                          <Text style={styles.modalActiveStateTagText}>{userLocation.state}</Text>
+                        </View>
+                      )}
                     </View>
                     <Text style={styles.modalActiveHeroDistrict} numberOfLines={1}>
                       {userLocation.district ? `${userLocation.district} District • ` : ''}India Travel Base
@@ -1779,10 +1829,27 @@ export default function HomeDashboardScreen() {
             });
           }}
           onOpenHangout={(hangoutId) => {
-            router.push({
-              pathname: `/chat/group-hangout-${hangoutId}`,
-              params: { isGroup: 'true', partnerName: 'Hangout Circle' },
-            });
+            if (isSupabaseConfigured && isValidUUID(hangoutId)) {
+              getOrCreateHangoutChat(hangoutId, user?.id)
+                .then((res) => {
+                  if (res?.success && res?.id && isValidUUID(res.id)) {
+                    router.push({
+                      pathname: `/chat/${res.id}`,
+                      params: { isGroup: 'true', partnerName: 'Hangout Circle' },
+                    });
+                  } else {
+                    router.push('/(tabs)/matches');
+                  }
+                })
+                .catch(() => router.push('/(tabs)/matches'));
+            } else if (!isSupabaseConfigured) {
+              router.push({
+                pathname: `/chat/group-hangout-${hangoutId}`,
+                params: { isGroup: 'true', partnerName: 'Hangout Circle' },
+              });
+            } else {
+              router.push('/(tabs)/matches');
+            }
           }}
           onOpenTraveler={(_traveler) => {
             router.push('/(tabs)/discovery');

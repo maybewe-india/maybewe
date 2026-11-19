@@ -10,6 +10,7 @@ import {
   Platform,
   TextInput,
   Alert,
+  Linking,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
@@ -20,6 +21,8 @@ import { COLORS, RADII, SHADOWS, FONTS, PALETTE } from '../../lib/theme';
 import PrimaryButton from '../../components/ui/PrimaryButton';
 import TrustBadge from '../../components/ui/TrustBadge';
 import { useAuth } from '../../lib/authContext';
+import InputField from '../../components/ui/InputField';
+import { diagnoseWebCameraError, checkIsSecureContext } from '../../lib/faceVerification';
 
 // Verification State Machine:
 // 'NOT_STARTED' | 'CAPTURED' | 'IN_PROGRESS' | 'VERIFIED' | 'FAILED' | 'PENDING'
@@ -34,6 +37,8 @@ export default function VerificationScreen() {
   const [failureReason, setFailureReason] = useState('');
   const [isChecking, setIsChecking] = useState(false);
   const [statusFeedback, setStatusFeedback] = useState('');
+  const [isWebCameraActive, setIsWebCameraActive] = useState(false);
+  const webStreamRef = React.useRef(null);
 
   // Diagnostic logging on mount
   useEffect(() => {
@@ -66,88 +71,153 @@ export default function VerificationScreen() {
 
   // Sync with user's stored status on mount
   useEffect(() => {
-    const isDemo = process.env.EXPO_PUBLIC_VERIFICATION_MODE === 'demo';
+    // Enforce DB authority: pending status remains pending until server approval
     if (profile?.verification_status === 'verified') {
       setVerificationState('VERIFIED');
     } else if (profile?.verification_status === 'pending') {
-      if (isDemo) {
-        setVerificationState('VERIFIED');
-      } else {
-        setVerificationState('PENDING');
-      }
+      setVerificationState('PENDING');
     } else if (profile?.verification_status === 'failed' || profile?.verification_status === 'rejected') {
       setVerificationState('FAILED');
+      if (profile?.verification_rejection_reason) {
+        setFailureReason(profile.verification_rejection_reason);
+      }
     } else {
       setVerificationState('NOT_STARTED');
     }
-  }, [profile?.verification_status]);
+  }, [profile?.verification_status, profile?.verification_rejection_reason]);
+
+  // Cleanup webcam stream tracks on component unmount
+  useEffect(() => {
+    return () => {
+      if (webStreamRef.current) {
+        try {
+          webStreamRef.current.getTracks().forEach((t) => t.stop());
+        } catch {}
+        webStreamRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleWebSnapshot = () => {
+    try {
+      const stream = webStreamRef.current;
+      if (!stream) return;
+      const video = typeof document !== 'undefined' ? document.getElementById('maybewe-web-webcam-feed') : null;
+      if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+        Alert.alert(
+          'Camera Initializing',
+          'The camera stream is still initializing. Please wait a moment for the video feed to appear before taking your photo.'
+        );
+        return;
+      }
+
+      const width = video.videoWidth;
+      const height = video.videoHeight;
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      ctx.translate(width, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(video, 0, 0, width, height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+
+      if (!dataUrl || dataUrl === 'data:,' || dataUrl.length < 100) {
+        Alert.alert('Capture Error', 'Could not generate photo from camera. Please ensure camera lens is uncovered and try again.');
+        return;
+      }
+
+      stream.getTracks().forEach((t) => t.stop());
+      webStreamRef.current = null;
+      setIsWebCameraActive(false);
+
+      setSelfieUri(dataUrl);
+      setVerificationState('CAPTURED');
+    } catch (snapErr) {
+      console.warn('Web snapshot error:', snapErr);
+      Alert.alert('Capture Error', 'Could not capture photo from webcam stream. Please retry.');
+    }
+  };
+
+  const handleWebCancel = () => {
+    if (webStreamRef.current) {
+      webStreamRef.current.getTracks().forEach((t) => t.stop());
+      webStreamRef.current = null;
+    }
+    setIsWebCameraActive(false);
+  };
 
   const handleCaptureSelfie = async () => {
     try {
       if (Platform.OS === 'web') {
-        // In browser environments, try camera or file upload
-        try {
-          const result = await ImagePicker.launchCameraAsync({
-            cameraType: ImagePicker.CameraType.front,
-            allowsEditing: true,
-            aspect: [1, 1],
-            quality: 0.7,
-          });
-          if (!result.canceled && result.assets?.[0]?.uri) {
-            setSelfieUri(result.assets[0].uri);
-            setVerificationState('CAPTURED');
-            return;
-          }
-        } catch (webCamErr) {
-          console.log('Web camera bypassed or unavailable, trying photo picker:', webCamErr);
+        const isSecure = checkIsSecureContext(typeof window !== 'undefined' ? window : null);
+        if (!isSecure) {
+          const diag = diagnoseWebCameraError(null, { isSecureContext: false });
+          Alert.alert(diag.title, diag.message);
+          return;
+        }
+
+        if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+          Alert.alert(
+            'Camera Not Supported',
+            'Live camera streaming is not supported in this browser. Please use a modern browser (such as Chrome, Safari, Firefox, or Edge) or verify on your mobile device.'
+          );
+          return;
         }
 
         try {
-          const libResult = await ImagePicker.launchImageLibraryAsync({
-            mediaTypes: ImagePicker.MediaTypeOptions.Images,
-            allowsEditing: true,
-            aspect: [1, 1],
-            quality: 0.8,
-          });
-          if (!libResult.canceled && libResult.assets?.[0]?.uri) {
-            setSelfieUri(libResult.assets[0].uri);
-            setVerificationState('CAPTURED');
-            return;
+          let stream = null;
+          try {
+            // Attempt preferred high-quality front-facing webcam constraints first
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: {
+                facingMode: 'user',
+                width: { ideal: 1280, min: 640 },
+                height: { ideal: 720, min: 480 },
+              },
+              audio: false,
+            });
+          } catch (constraintErr) {
+            // If overconstrained (e.g. fixed external USB webcam without facingMode), fallback to standard video
+            if (constraintErr.name === 'OverconstrainedError' || constraintErr.name === 'ConstraintNotSatisfiedError') {
+              console.log('[Verification] Retrying getUserMedia with standard video constraints...');
+              stream = await navigator.mediaDevices.getUserMedia({
+                video: true,
+                audio: false,
+              });
+            } else {
+              throw constraintErr;
+            }
           }
-        } catch (webLibErr) {
-          console.log('Web photo picker error:', webLibErr);
-        }
 
-        Alert.alert('Camera or Photo Required', 'Please capture or upload a clear photo of your face to verify your identity.');
+          webStreamRef.current = stream;
+          setIsWebCameraActive(true);
+        } catch (camErr) {
+          console.warn('Web webcam error:', camErr);
+          const diag = diagnoseWebCameraError(camErr, { isSecureContext: isSecure });
+          Alert.alert(diag.title, diag.message);
+        }
         return;
       }
 
+      // Native (Android / iOS): Live front camera only (no gallery fallback)
       const permission = await ImagePicker.requestCameraPermissionsAsync();
       if (!permission.granted) {
-        // Attempt media library if camera access denied
-        const libPerm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (libPerm.granted) {
-          const result = await ImagePicker.launchImageLibraryAsync({
-            mediaTypes: ImagePicker.MediaTypeOptions.Images,
-            allowsEditing: true,
-            aspect: [1, 1],
-            quality: 0.8,
-          });
-          if (!result.canceled && result.assets?.[0]?.uri) {
-            setSelfieUri(result.assets[0].uri);
-            setVerificationState('CAPTURED');
-            return;
-          }
-        }
-        Alert.alert('Camera Permission Required', 'Please grant camera access in your device settings to take your verification selfie.');
+        Alert.alert(
+          'Camera Permission Required',
+          'Live camera access is mandatory to take your identity verification selfie. Photo uploads from your gallery are not permitted. Please enable camera access in your settings.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Open Settings', onPress: () => Linking.openSettings() },
+          ]
+        );
         return;
       }
 
       const result = await ImagePicker.launchCameraAsync({
         cameraType: ImagePicker.CameraType.front,
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 0.7,
+        allowsEditing: false,
+        quality: 0.85,
       });
 
       if (!result.canceled && result.assets?.[0]?.uri) {
@@ -156,28 +226,30 @@ export default function VerificationScreen() {
       }
     } catch (err) {
       console.warn('Camera capture error:', err);
-      Alert.alert('Camera Error', 'Could not open camera. Please check your permissions and try again.');
+      Alert.alert('Camera Error', 'Could not open camera. Please check your device settings and try again.');
     }
   };
 
   const handleSubmit = async () => {
+    if (verificationState === 'IN_PROGRESS') return;
     if (!selfieUri) {
-      Alert.alert('Selfie Required', 'Please take or choose a selfie before submitting.');
+      Alert.alert('Selfie Required', 'Please take a live front-camera selfie before submitting.');
       return;
     }
     setVerificationState('IN_PROGRESS');
 
     try {
       const res = await submitVerification(selfieUri);
-      if (res?.success && res?.status === 'verified') {
-        // Strictly set verified only when server response confirms verified status
-        setVerificationState('VERIFIED');
-      } else if (!res?.success) {
-        setFailureReason(res?.error || 'Face could not be verified clearly.');
-        setVerificationState('FAILED');
+      if (res?.success) {
+        if (res?.status === 'verified') {
+          setVerificationState('VERIFIED');
+        } else {
+          // Standard secure flow: submission enters pending review
+          setVerificationState('PENDING');
+        }
       } else {
-        // Live mode pending review
-        setVerificationState('PENDING');
+        setFailureReason(res?.error || 'Verification upload failed. Please try again.');
+        setVerificationState('FAILED');
       }
     } catch (err) {
       setFailureReason('Verification service unavailable. Please retry.');
@@ -198,14 +270,12 @@ export default function VerificationScreen() {
     try {
       if (checkVerificationStatus) {
         const res = await checkVerificationStatus();
-        const isDemo = process.env.EXPO_PUBLIC_VERIFICATION_MODE === 'demo';
-        if (res?.status === 'verified' || isDemo) {
+        if (res?.status === 'verified') {
           setVerificationState('VERIFIED');
         } else if (res?.status === 'failed' || res?.status === 'rejected') {
-          setFailureReason(res.error || 'Verification was not approved. Please retry.');
+          setFailureReason(res.rejectionReason || res.error || 'Verification was not approved by reviewers. Please retry.');
           setVerificationState('FAILED');
         } else {
-          // Explicit visible confirmation for pending state
           setStatusFeedback('Status checked: Your verification selfie is actively under review by our safety moderators. Please check back shortly.');
         }
       }
@@ -237,7 +307,7 @@ export default function VerificationScreen() {
       });
       if (res?.success) {
         setRepairSuccess('Profile details saved! Your traveler profile is created and verification remains under review.');
-      } else {
+
         setRepairError(res?.error || 'Failed to save profile details. Please retry.');
       }
     } catch (err) {
@@ -274,36 +344,30 @@ export default function VerificationScreen() {
           </View>
         ) : (
           <>
-            <View style={styles.repairInputGroup}>
-              <Text style={styles.repairInputLabel}>Full Name</Text>
-              <TextInput
-                style={styles.repairTextInput}
-                placeholder="Enter your full name"
-                placeholderTextColor="#94A3B8"
-                value={repairName}
-                onChangeText={(t) => {
-                  setRepairName(t);
-                  if (repairError) setRepairError('');
-                }}
-                autoCapitalize="words"
-              />
-            </View>
+            <InputField
+              label="Full Name"
+              placeholder="Enter your full name"
+              icon="person-outline"
+              value={repairName}
+              onChangeText={(t) => {
+                setRepairName(t);
+                if (repairError) setRepairError('');
+              }}
+              autoCapitalize="words"
+            />
 
-            <View style={styles.repairInputGroup}>
-              <Text style={styles.repairInputLabel}>Age (Must be 18+)</Text>
-              <TextInput
-                style={styles.repairTextInput}
-                placeholder="e.g. 24"
-                placeholderTextColor="#94A3B8"
-                value={repairAge}
-                onChangeText={(t) => {
-                  setRepairAge(t);
-                  if (repairError) setRepairError('');
-                }}
-                keyboardType="number-pad"
-                maxLength={3}
-              />
-            </View>
+            <InputField
+              label="Age (Must be 18+)"
+              placeholder="e.g. 24"
+              icon="calendar-outline"
+              value={repairAge}
+              onChangeText={(t) => {
+                setRepairAge(t);
+                if (repairError) setRepairError('');
+              }}
+              keyboardType="number-pad"
+              maxLength={3}
+            />
 
             <TouchableOpacity
               onPress={handleSaveProfileDetails}
@@ -389,7 +453,43 @@ export default function VerificationScreen() {
           {/* STATE 1 & 2: NOT_STARTED or CAPTURED */}
           {(verificationState === 'NOT_STARTED' || verificationState === 'CAPTURED') && (
             <View style={[styles.card, SHADOWS.card]}>
-              {selfieUri ? (
+              {isWebCameraActive && Platform.OS === 'web' ? (
+                <View style={styles.webCameraBox}>
+                  <div style={{ position: 'relative', width: '100%', maxWidth: 300, height: 300, borderRadius: 16, overflow: 'hidden', backgroundColor: '#000', margin: '0 auto' }}>
+                    <video
+                      id="maybewe-web-webcam-feed"
+                      ref={(el) => {
+                        if (el && webStreamRef.current && el.srcObject !== webStreamRef.current) {
+                          el.srcObject = webStreamRef.current;
+                          el.play().catch(() => {});
+                        }
+                      }}
+                      autoPlay
+                      playsInline
+                      muted
+                      style={{ width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)' }}
+                    />
+                    <div style={{ position: 'absolute', top: '10%', left: '15%', right: '15%', bottom: '10%', border: '2px dashed rgba(255,255,255,0.8)', borderRadius: '50%', pointerEvents: 'none' }} />
+                  </div>
+                  <View style={styles.webCameraActions}>
+                    <TouchableOpacity
+                      onPress={handleWebCancel}
+                      style={styles.webCancelBtn}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={styles.webCancelBtnText}>Cancel</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={handleWebSnapshot}
+                      style={styles.webSnapBtn}
+                      activeOpacity={0.8}
+                    >
+                      <Ionicons name="camera" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
+                      <Text style={styles.webSnapBtnText}>Take Photo</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ) : selfieUri ? (
                 <View style={styles.previewContainer}>
                   <Image source={{ uri: selfieUri }} style={styles.selfiePreview} />
                   <TouchableOpacity
@@ -421,6 +521,16 @@ export default function VerificationScreen() {
                     <Ionicons name="camera" size={18} color="#0F172A" style={{ marginRight: 8 }} />
                     <Text style={styles.captureBtnText}>Open Camera</Text>
                   </TouchableOpacity>
+                </View>
+              )}
+
+              {/* Insecure context warning for web */}
+              {Platform.OS === 'web' && typeof window !== 'undefined' && !checkIsSecureContext() && (
+                <View style={[styles.mandatoryNoticeBox, { backgroundColor: '#FEE2E2', borderColor: '#FCA5A5', marginTop: 12 }]}>
+                  <Ionicons name="warning-outline" size={16} color="#DC2626" style={{ marginRight: 8 }} />
+                  <Text style={[styles.mandatoryNoticeText, { color: '#B91C1C' }]}>
+                    HTTPS Connection Required: Browser webcam streaming is disabled on unencrypted connections. Please access MaybeWe over HTTPS or verify on your mobile phone.
+                  </Text>
                 </View>
               )}
 
@@ -647,6 +757,45 @@ const styles = StyleSheet.create({
   },
   submittedCard: {
     paddingVertical: 32,
+  },
+  webCameraBox: {
+    alignItems: 'center',
+    paddingVertical: 12,
+  },
+  webCameraActions: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginTop: 16,
+    gap: 12,
+  },
+  webCancelBtn: {
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 24,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+  },
+  webCancelBtnText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 14,
+    color: '#475569',
+    fontWeight: '600',
+  },
+  webSnapBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+    borderRadius: 24,
+    backgroundColor: '#0F172A',
+  },
+  webSnapBtnText: {
+    fontFamily: FONTS.bold,
+    fontSize: 14,
+    color: '#FFFFFF',
+    fontWeight: '700',
   },
   cameraPlaceholder: {
     alignItems: 'center',

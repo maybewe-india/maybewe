@@ -11,7 +11,9 @@ import {
   Dimensions,
   Platform,
   ActivityIndicator,
+  Alert,
 } from 'react-native';
+import { useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -41,6 +43,7 @@ export default function CreatePostModal({
   onCreated,
   currentUser = null,
 }) {
+  const router = useRouter();
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
 
@@ -111,7 +114,7 @@ export default function CreatePostModal({
     setSubmitting(true);
 
     try {
-      const newPost = await createPost({
+      const res = await createPost({
         userId: currentUser?.id || 'current-user',
         userName: currentUser?.name || 'Priya Sharma',
         userAvatar: currentUser?.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80',
@@ -123,11 +126,39 @@ export default function CreatePostModal({
         visibility: 'public',
       });
 
+      if (res?.success === false) {
+        if (res.isVerificationRequired) {
+          Alert.alert(
+            'Identity Verification Required',
+            'You must verify your government ID and selfie before publishing travel stories.',
+            [
+              { text: 'Later', style: 'cancel' },
+              { text: 'Verify Now', onPress: () => { onClose(); router.push('/(auth)/verification'); } },
+            ]
+          );
+        } else {
+          setErrorMsg(res.error || 'Could not publish post.');
+        }
+        return;
+      }
+
+      const newPost = res?.data || res;
       if (onPostCreated) onPostCreated(newPost);
       if (onCreated) onCreated(newPost);
       onClose();
     } catch (err) {
-      setErrorMsg(err.message || 'Could not publish post.');
+      if (err.isVerificationRequired || err.code === '42501') {
+        Alert.alert(
+          'Identity Verification Required',
+          'You must verify your government ID and selfie before publishing travel stories.',
+          [
+            { text: 'Later', style: 'cancel' },
+            { text: 'Verify Now', onPress: () => { onClose(); router.push('/(auth)/verification'); } },
+          ]
+        );
+      } else {
+        setErrorMsg(err.message || 'Could not publish post.');
+      }
     } finally {
       setSubmitting(false);
     }

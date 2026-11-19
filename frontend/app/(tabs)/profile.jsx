@@ -10,6 +10,8 @@ import {
   Image,
   Dimensions,
   Platform,
+  FlatList,
+  ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
@@ -21,7 +23,7 @@ import InputField from '../../components/ui/InputField';
 import { useAuth } from '../../lib/authContext';
 import { useTheme } from '../../lib/themeContext';
 import { fetchPosts, fetchUserSavedPosts } from '../../lib/posts.js';
-import { getFollowCounts } from '../../lib/social.js';
+import { getFollowCounts, fetchFollowers, fetchFollowing } from '../../lib/social.js';
 import { getSavedPlaces, getAllPlaces } from '../../lib/places.js';
 import { getUserTrips, getSavedTrips } from '../../lib/tripPlanner.js';
 import { getUserTrustEvents } from '../../lib/safetyBlocks.js';
@@ -32,6 +34,7 @@ import PlaceDetailModal from '../../components/PlaceDetailModal.jsx';
 import AddToTripModal from '../../components/AddToTripModal.jsx';
 import NotificationCenterModal from '../../components/NotificationCenterModal.jsx';
 import PrivacySettingsModal from '../../components/PrivacySettingsModal.jsx';
+import { resolveStateForCity } from '../../lib/locationService.js';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 
@@ -94,7 +97,7 @@ export default function ProfileScreen() {
   const [editLocation, setEditLocation] = useState(
     profile?.city
       ? (profile.state ? `${profile.city}, ${profile.state}` : profile.city)
-      : 'Chittoor, Andhra Pradesh'
+      : ''
   );
   const [editBio, setEditBio] = useState(
     profile?.bio ||
@@ -110,7 +113,9 @@ export default function ProfileScreen() {
   const [savedPlacesList, setSavedPlacesList] = useState([]);
   const [savedTripsList, setSavedTripsList] = useState([]);
   const [userTrips, setUserTrips] = useState([]);
-  const [socialStats, setSocialStats] = useState({ followersCount: 142, followingCount: 89 });
+  const [socialStats, setSocialStats] = useState({ followersCount: 0, followingCount: 0 });
+  const [socialStatsLoading, setSocialStatsLoading] = useState(true);
+  const [followListModal, setFollowListModal] = useState({ visible: false, type: 'followers', list: [], loading: false });
   const [trustEvents, setTrustEvents] = useState([]);
   const [unreadNotifCount, setUnreadNotifCount] = useState(0);
 
@@ -140,25 +145,42 @@ export default function ProfileScreen() {
       const mySavedPlaces = allP.filter((p) => savedPlaceIds.includes(p.id));
       setSavedPlacesList(mySavedPlaces.length > 0 ? mySavedPlaces : allP.slice(0, 3));
 
-      const trips = await getUserTrips();
+      const trips = await getUserTrips(userId);
       setUserTrips(trips);
 
       const savedTrips = await getSavedTrips(userId);
-      setSavedTripsList(savedTrips.length > 0 ? savedTrips : trips.slice(0, 2));
+      setSavedTripsList(savedTrips);
 
       const unreadCount = await getUnreadNotificationsCount(userId);
       setUnreadNotifCount(unreadCount);
 
+      setSocialStatsLoading(true);
       const counts = await getFollowCounts(userId);
       setSocialStats({
-        followersCount: counts.followersCount > 0 ? counts.followersCount : 142,
-        followingCount: counts.followingCount > 0 ? counts.followingCount : 89,
+        followersCount: counts?.followersCount ?? 0,
+        followingCount: counts?.followingCount ?? 0,
       });
+      setSocialStatsLoading(false);
 
       const events = await getUserTrustEvents(userId);
       setTrustEvents(events);
     } catch (e) {
       console.warn('Error loading profile data:', e);
+      setSocialStatsLoading(false);
+    }
+  };
+
+  const handleOpenFollowList = async (type) => {
+    const userId = profile?.id || 'user-demo-priya';
+    setFollowListModal({ visible: true, type, list: [], loading: true });
+    try {
+      const list = type === 'followers'
+        ? await fetchFollowers(userId)
+        : await fetchFollowing(userId);
+      setFollowListModal({ visible: true, type, list: list || [], loading: false });
+    } catch (err) {
+      console.warn('Error loading follow list:', err);
+      setFollowListModal({ visible: true, type, list: [], loading: false });
     }
   };
 
@@ -181,7 +203,7 @@ export default function ProfileScreen() {
     setEditLocation(
       profile?.city
         ? (profile.state ? `${profile.city}, ${profile.state}` : profile.city)
-        : 'Chittoor, Andhra Pradesh'
+        : ''
     );
     setEditBio(profile?.bio || '');
     setEditAvatar(profile?.avatar_url || '');
@@ -209,6 +231,8 @@ export default function ProfileScreen() {
           const res = await updateProfile({ avatar_url: pickedUri });
           if (res?.success) {
             Alert.alert('Photo Updated', 'Your profile photo has been updated.');
+          } else if (res?.error) {
+            Alert.alert('Upload Failed', res.error || 'Failed to update profile photo.');
           }
         }
       }
@@ -237,6 +261,8 @@ export default function ProfileScreen() {
           const res = await updateProfile({ avatar_url: pickedUri });
           if (res?.success) {
             Alert.alert('Photo Updated', 'Your profile photo has been updated.');
+          } else if (res?.error) {
+            Alert.alert('Upload Failed', res.error || 'Failed to update profile photo.');
           }
         }
       }
@@ -276,12 +302,12 @@ export default function ProfileScreen() {
   const handleSaveProfile = async () => {
     setSaving(true);
     try {
-      let city = 'Chittoor';
-      let state = 'Andhra Pradesh';
+      let city = null;
+      let state = null;
       if (editLocation && editLocation.trim()) {
         const parts = editLocation.split(',').map((s) => s.trim());
-        city = parts[0] || 'Chittoor';
-        state = parts[1] || 'Andhra Pradesh';
+        city = parts[0] || null;
+        state = parts[1] || (city ? resolveStateForCity(city) : null);
       }
 
       const res = await updateProfile({
@@ -310,16 +336,18 @@ export default function ProfileScreen() {
   const displayName = profile?.name || 'Traveler';
   const displayAge = profile?.age || 24;
   const displayLocation = profile?.city
-    ? `${profile.city}, ${profile.state || 'Andhra Pradesh'}`
-    : 'Chittoor, Andhra Pradesh';
+    ? `${profile.city}${profile.state ? `, ${profile.state}` : ''}`
+    : 'Location not set';
   const trustScore = profile?.trust_score || 4.95;
-  const verificationStatus = profile?.verification_status || (profile?.is_verified ? 'verified' : 'pending');
+  const verificationStatus = profile?.verification_status || (profile?.is_verified ? 'verified' : 'unverified');
   const verificationLabel =
     verificationStatus === 'verified'
       ? 'Verified'
       : verificationStatus === 'pending'
       ? 'Pending Review'
-      : 'Action Required';
+      : verificationStatus === 'rejected' || verificationStatus === 'failed'
+      ? 'Action Required (Rejected)'
+      : 'Unverified';
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
@@ -431,18 +459,30 @@ export default function ProfileScreen() {
               <Text style={[styles.editorialStatLbl, { color: '#756345' }]}>Stories</Text>
             </TouchableOpacity>
             <View style={[styles.editorialStatDiv, { backgroundColor: 'rgba(216, 212, 203, 0.6)' }]} />
-            <View style={styles.editorialStatCol}>
-              <Text style={[styles.editorialStatVal, { color: colors.textPrimary }]}>{socialStats.followersCount}</Text>
+            <TouchableOpacity
+              style={styles.editorialStatCol}
+              activeOpacity={0.8}
+              onPress={() => handleOpenFollowList('followers')}
+            >
+              <Text style={[styles.editorialStatVal, { color: colors.textPrimary }]}>
+                {socialStatsLoading ? '…' : socialStats.followersCount}
+              </Text>
               <Text style={[styles.editorialStatLbl, { color: '#756345' }]}>Followers</Text>
-            </View>
+            </TouchableOpacity>
             <View style={[styles.editorialStatDiv, { backgroundColor: 'rgba(216, 212, 203, 0.6)' }]} />
-            <View style={styles.editorialStatCol}>
-              <Text style={[styles.editorialStatVal, { color: colors.textPrimary }]}>{socialStats.followingCount}</Text>
+            <TouchableOpacity
+              style={styles.editorialStatCol}
+              activeOpacity={0.8}
+              onPress={() => handleOpenFollowList('following')}
+            >
+              <Text style={[styles.editorialStatVal, { color: colors.textPrimary }]}>
+                {socialStatsLoading ? '…' : socialStats.followingCount}
+              </Text>
               <Text style={[styles.editorialStatLbl, { color: '#756345' }]}>Following</Text>
-            </View>
+            </TouchableOpacity>
             <View style={[styles.editorialStatDiv, { backgroundColor: 'rgba(216, 212, 203, 0.6)' }]} />
             <TouchableOpacity style={styles.editorialStatCol} activeOpacity={0.8} onPress={() => setProfileTab('trips')}>
-              <Text style={[styles.editorialStatVal, { color: colors.textPrimary }]}>{userTrips.length || 2}</Text>
+              <Text style={[styles.editorialStatVal, { color: colors.textPrimary }]}>{userTrips.length}</Text>
               <Text style={[styles.editorialStatLbl, { color: '#756345' }]}>Trips</Text>
             </TouchableOpacity>
           </View>
@@ -503,7 +543,7 @@ export default function ProfileScreen() {
             {[
               { id: 'stories', label: 'Stories', count: userPosts.length },
               { id: 'saved', label: 'Saved', count: savedPlacesList.length + savedPosts.length },
-              { id: 'trips', label: 'Trips', count: userTrips.length || 2 },
+              { id: 'trips', label: 'Trips', count: userTrips.length },
               { id: 'about', label: 'About', count: null },
             ].map((tab) => {
               const active = profileTab === tab.id;
@@ -777,53 +817,48 @@ export default function ProfileScreen() {
               </TouchableOpacity>
             </View>
 
-            {(userTrips.length > 0 ? userTrips : [
-              {
-                id: 'trip-demo-1',
-                title: 'Goa Coastal Exploration',
-                destination: 'Goa',
-                start_date: '2026-10-10',
-                end_date: '2026-10-15',
-                budget_category: 'balanced',
-                companion_mode: 'active',
-                days: [{}, {}, {}],
-              },
-              {
-                id: 'trip-demo-2',
-                title: 'Hampi Heritage Wandering',
-                destination: 'Hampi',
-                start_date: '2026-11-04',
-                end_date: '2026-11-08',
-                budget_category: 'luxury',
-                companion_mode: 'quiet',
-                days: [{}, {}, {}, {}],
-              }
-            ]).map((trip) => (
-              <View key={trip.id} style={styles.profileTripCard}>
-                <View style={styles.profileTripTop}>
-                  <View>
-                    <Text style={styles.profileTripTitle}>{trip.title}</Text>
-                    <Text style={styles.profileTripDest}>
-                      {trip.destination} • {trip.start_date || 'Upcoming'}
+            {userTrips.length > 0 ? (
+              userTrips.map((trip) => (
+                <View key={trip.id} style={styles.profileTripCard}>
+                  <View style={styles.profileTripTop}>
+                    <View>
+                      <Text style={styles.profileTripTitle}>{trip.title || trip.destination}</Text>
+                      <Text style={styles.profileTripDest}>
+                        {trip.destination} • {trip.date_from || trip.start_date || 'Upcoming'}
+                      </Text>
+                    </View>
+                    <View style={styles.profileTripBadge}>
+                      <Text style={styles.profileTripBadgeTxt}>{trip.travel_style?.toUpperCase() || trip.budget_category?.toUpperCase() || 'BALANCED'}</Text>
+                    </View>
+                  </View>
+                  <View style={styles.profileTripBottom}>
+                    <Text style={styles.profileTripDays}>
+                      {trip.days?.length || 3} Days Planned • {trip.looking_for || trip.companion_mode || 'Solo Friendly'}
                     </Text>
-                  </View>
-                  <View style={styles.profileTripBadge}>
-                    <Text style={styles.profileTripBadgeTxt}>{trip.budget_category?.toUpperCase() || 'BALANCED'}</Text>
+                    <TouchableOpacity
+                      style={styles.profileTripNavBtn}
+                      onPress={() => router.push('/(tabs)/trips')}
+                    >
+                      <Text style={styles.profileTripNavBtnTxt}>View Itinerary</Text>
+                    </TouchableOpacity>
                   </View>
                 </View>
-                <View style={styles.profileTripBottom}>
-                  <Text style={styles.profileTripDays}>
-                    {trip.days?.length || 3} Days Planned • {trip.companion_mode || 'Solo Friendly'}
-                  </Text>
-                  <TouchableOpacity
-                    style={styles.profileTripNavBtn}
-                    onPress={() => router.push('/(tabs)/trips')}
-                  >
-                    <Text style={styles.profileTripNavBtnTxt}>View Itinerary</Text>
-                  </TouchableOpacity>
-                </View>
+              ))
+            ) : (
+              <View style={[styles.emptyContainer, { backgroundColor: colors.cardBg || 'rgba(255,255,255,0.7)', borderColor: '#D7D2C8', padding: 24, borderRadius: RADII.lg, alignItems: 'center' }]}>
+                <Ionicons name="compass-outline" size={40} color="#756345" style={{ marginBottom: 10 }} />
+                <Text style={{ fontFamily: FONTS.bold, fontSize: 16, color: colors.textPrimary, marginBottom: 4 }}>No travel itineraries yet</Text>
+                <Text style={{ fontFamily: FONTS.regular, fontSize: 13, color: '#756345', textAlign: 'center', marginBottom: 14 }}>
+                  Plan your next journey to connect with fellow travelers heading the same way.
+                </Text>
+                <TouchableOpacity
+                  style={{ backgroundColor: '#171817', paddingHorizontal: 16, paddingVertical: 9, borderRadius: RADII.md }}
+                  onPress={() => router.push('/(tabs)/trips')}
+                >
+                  <Text style={{ fontFamily: FONTS.semiBold, fontSize: 13, color: '#FAF8F3' }}>Plan a Trip</Text>
+                </TouchableOpacity>
               </View>
-            ))}
+            )}
           </View>
         )}
 
@@ -930,9 +965,25 @@ export default function ProfileScreen() {
                 <View style={styles.meterHeaderRow}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                     <Ionicons
-                      name={verificationStatus === 'verified' ? 'checkmark-circle' : 'time-outline'}
+                      name={
+                        verificationStatus === 'verified'
+                          ? 'checkmark-circle'
+                          : verificationStatus === 'pending'
+                          ? 'time-outline'
+                          : verificationStatus === 'rejected' || verificationStatus === 'failed'
+                          ? 'alert-circle'
+                          : 'shield-outline'
+                      }
                       size={15}
-                      color={verificationStatus === 'verified' ? '#2E7D32' : '#C8B27A'}
+                      color={
+                        verificationStatus === 'verified'
+                          ? '#2E7D32'
+                          : verificationStatus === 'pending'
+                          ? '#C8B27A'
+                          : verificationStatus === 'rejected' || verificationStatus === 'failed'
+                          ? '#D32F2F'
+                          : colors.textMuted
+                      }
                     />
                     <Text style={[styles.meterTitle, { color: colors.textPrimary }]}>{verificationLabel}</Text>
                   </View>
@@ -943,11 +994,17 @@ export default function ProfileScreen() {
                     colors={GRADIENTS.lavenderViolet}
                     start={{ x: 0, y: 0 }}
                     end={{ x: 1, y: 0 }}
-                    style={[styles.progressBarFill, { width: verificationStatus === 'verified' ? '100%' : '65%' }]}
+                    style={[styles.progressBarFill, { width: verificationStatus === 'verified' ? '100%' : verificationStatus === 'pending' ? '65%' : '20%' }]}
                   />
                 </View>
                 <Text style={[styles.meterHint, { color: colors.textSecondary }]}>
-                  {verificationStatus === 'verified' ? 'Community Verified • ' : 'Pending Review • '}
+                  {verificationStatus === 'verified'
+                    ? 'Community Verified • '
+                    : verificationStatus === 'pending'
+                    ? 'Pending Security Review • '
+                    : verificationStatus === 'rejected' || verificationStatus === 'failed'
+                    ? 'Verification Rejected (Tap to Retry) • '
+                    : 'Verification Not Started • '}
                   {trustEvents.length > 0 ? `${trustEvents.length} authenticated milestones • ` : ''}
                   Trusted traveler foundation
                 </Text>
@@ -1041,19 +1098,11 @@ export default function ProfileScreen() {
             </View>
 
             <View style={styles.formGroup}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={[styles.formLabel, { color: colors.primary }]}>LOCATION</Text>
-                <TouchableOpacity
-                  onPress={() => setEditLocation('Chittoor, Andhra Pradesh')}
-                  style={{ marginBottom: 6 }}
-                >
-                  <Text style={{ fontFamily: FONTS.semiBold, fontSize: 11, color: '#B99A5E' }}>Set Chittoor, AP</Text>
-                </TouchableOpacity>
-              </View>
+              <Text style={[styles.formLabel, { color: colors.primary }]}>LOCATION (HOME CITY & STATE)</Text>
               <InputField
                 value={editLocation}
                 onChangeText={setEditLocation}
-                placeholder="e.g. Chittoor, Andhra Pradesh"
+                placeholder="e.g. Bengaluru, Karnataka or Mumbai, Maharashtra"
                 icon="location-outline"
               />
             </View>
@@ -1155,6 +1204,79 @@ export default function ProfileScreen() {
         onClose={() => setPrivacyModalVisible(false)}
         userId={profile?.id || 'user-demo-priya'}
       />
+
+      {/* Follow / Following List Modal */}
+      <Modal
+        visible={followListModal.visible}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setFollowListModal((prev) => ({ ...prev, visible: false }))}
+      >
+        <View style={styles.followModalOverlay}>
+          <View style={[styles.followModalContainer, { backgroundColor: '#FAF8F3' }]}>
+            <View style={styles.followModalHeader}>
+              <Text style={[styles.followModalTitle, { color: colors.textPrimary }]}>
+                {followListModal.type === 'followers' ? 'Followers' : 'Following'}
+              </Text>
+              <TouchableOpacity
+                onPress={() => setFollowListModal((prev) => ({ ...prev, visible: false }))}
+                style={styles.followModalCloseBtn}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              >
+                <Ionicons name="close" size={22} color={colors.textPrimary} />
+              </TouchableOpacity>
+            </View>
+
+            {followListModal.loading ? (
+              <View style={styles.followModalLoading}>
+                <ActivityIndicator size="small" color="#C8B27A" />
+                <Text style={{ marginTop: 8, fontSize: 13, color: '#756345' }}>Loading connections…</Text>
+              </View>
+            ) : followListModal.list.length === 0 ? (
+              <View style={styles.followModalEmpty}>
+                <Ionicons name="people-outline" size={40} color="#D8D4CB" />
+                <Text style={[styles.followModalEmptyTitle, { color: colors.textPrimary }]}>
+                  {followListModal.type === 'followers' ? 'No followers yet' : 'Not following anyone yet'}
+                </Text>
+                <Text style={styles.followModalEmptySub}>
+                  {followListModal.type === 'followers'
+                    ? 'When other travelers follow you, they will appear here.'
+                    : 'Explore travel stories and connect with companion travelers.'}
+                </Text>
+              </View>
+            ) : (
+              <FlatList
+                data={followListModal.list}
+                keyExtractor={(item) => item.id || item.user_id || String(Math.random())}
+                contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 24 }}
+                renderItem={({ item }) => (
+                  <View style={styles.followItemRow}>
+                    <Image
+                      source={item.avatar_url ? { uri: item.avatar_url } : GOA_IMAGE}
+                      style={styles.followItemAvatar}
+                    />
+                    <View style={styles.followItemInfo}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                        <Text style={[styles.followItemName, { color: colors.textPrimary }]}>
+                          {item.name || 'Traveler'}
+                        </Text>
+                        {item.is_verified && (
+                          <Ionicons name="checkmark-circle" size={14} color="#C8B27A" style={{ marginLeft: 4 }} />
+                        )}
+                      </View>
+                      {item.bio ? (
+                        <Text style={styles.followItemBio} numberOfLines={1}>
+                          {item.bio}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </View>
+                )}
+              />
+            )}
+          </View>
+        </View>
+      </Modal>
       </View>
     </View>
   );
@@ -2139,5 +2261,86 @@ const styles = StyleSheet.create({
     color: '#FAF8F3',
     fontFamily: FONTS.semiBold,
     fontSize: 11,
+  },
+
+  /* Follow List Modal Styles */
+  followModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.45)',
+    justifyContent: 'flex-end',
+  },
+  followModalContainer: {
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    maxHeight: '75%',
+    minHeight: 320,
+    paddingTop: 16,
+  },
+  followModalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(216, 212, 203, 0.5)',
+  },
+  followModalTitle: {
+    fontFamily: FONTS.serifBold,
+    fontSize: 18,
+  },
+  followModalCloseBtn: {
+    padding: 4,
+  },
+  followModalLoading: {
+    paddingVertical: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  followModalEmpty: {
+    paddingVertical: 48,
+    paddingHorizontal: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  followModalEmptyTitle: {
+    fontFamily: FONTS.bold,
+    fontSize: 16,
+    marginTop: 12,
+    marginBottom: 6,
+  },
+  followModalEmptySub: {
+    fontFamily: FONTS.regular,
+    fontSize: 13,
+    color: '#756345',
+    textAlign: 'center',
+    lineHeight: 18,
+  },
+  followItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(216, 212, 203, 0.35)',
+  },
+  followItemAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#EDE5DA',
+  },
+  followItemInfo: {
+    marginLeft: 12,
+    flex: 1,
+  },
+  followItemName: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 14,
+  },
+  followItemBio: {
+    fontFamily: FONTS.regular,
+    fontSize: 12,
+    color: '#756345',
+    marginTop: 2,
   },
 });

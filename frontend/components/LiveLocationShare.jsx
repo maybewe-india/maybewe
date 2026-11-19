@@ -62,8 +62,13 @@ export default function LiveLocationShare({
       }
     } catch (err) {
       console.warn('Location retrieval error:', err);
-      setLocationName('Shibuya Station Hachiko Square (Public Meeting Spot)');
-      setCoords({ latitude: 35.6595, longitude: 139.7004 });
+      setLocationName('');
+      setCoords(null);
+      Alert.alert(
+        'Location Unavailable',
+        'Unable to determine device location. Please ensure location services are enabled on your device, or enter a meeting spot manually.',
+        [{ text: 'OK' }]
+      );
     } finally {
       setLoading(false);
     }

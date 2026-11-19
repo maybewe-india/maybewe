@@ -129,14 +129,15 @@ export const ALL_SCREENS = [
 ];
 
 export default function TestNavigatorModal() {
+  if (!__DEV__) return null;
   const [isOpen, setIsOpen] = useState(false);
   const router = useRouter();
   const pathname = usePathname();
 
   const handleNavigate = (route) => {
     setIsOpen(false);
-    const separator = route.includes('?') ? '&' : '?';
-    router.push(`${route}${separator}preview=true`);
+
+    router.push(route);
   };
 
   const categories = ['Authentication', 'Onboarding', 'Main App', 'Other'];

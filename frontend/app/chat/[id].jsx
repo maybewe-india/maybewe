@@ -40,6 +40,7 @@ import { getActiveLiveLocationSession, formatRemainingTime } from '../../lib/liv
 
 import { useAuth } from '../../lib/authContext';
 import { useTheme } from '../../lib/themeContext';
+import { isSupabaseConfigured, isValidUUID } from '../../lib/supabaseClient';
 import {
   fetchGroupMessages,
   sendChatMessage,
@@ -66,9 +67,12 @@ export default function ChatScreen() {
     destination,
     dates,
     isGroup,
+    matchId: paramMatchId,
+    chatGroupId: paramChatGroupId,
+    partnerId: paramPartnerId,
   } = useLocalSearchParams();
 
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const { colors, isDark } = useTheme();
 
   const [messages, setMessages] = useState([]);
@@ -91,6 +95,7 @@ export default function ChatScreen() {
   const [selectedPlaceId, setSelectedPlaceId] = useState(null);
   const [addToTripPlaceId, setAddToTripPlaceId] = useState(null);
   const [selectedHangoutId, setSelectedHangoutId] = useState(null);
+  const [viewingPhoto, setViewingPhoto] = useState(null);
 
   const flatListRef = useRef(null);
 
@@ -99,7 +104,21 @@ export default function ChatScreen() {
   const currentUserAvatar = user?.user_metadata?.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500';
 
   const resolvedId = conversationId || 'group-goa-circle';
-  const isGroupChat = resolvedId.startsWith('group-') || Boolean(isGroup);
+  const isGroupChat = resolvedId.startsWith('group-') || isGroup === true || isGroup === 'true' || Boolean(paramChatGroupId);
+
+  // Authorized target channel resolution:
+  // Disambiguates between Chat Group UUID, Match UUID, and Target User UUID
+  const targetChatGroupId = (paramChatGroupId && isValidUUID(paramChatGroupId))
+    ? paramChatGroupId
+    : (isGroupChat && isValidUUID(resolvedId) ? resolvedId : (!isSupabaseConfigured && isGroupChat ? resolvedId : null));
+
+  const targetMatchId = (paramMatchId && isValidUUID(paramMatchId))
+    ? paramMatchId
+    : (!isGroupChat && isValidUUID(resolvedId) ? resolvedId : (!isSupabaseConfigured && !isGroupChat ? resolvedId : null));
+
+  const targetUserId = (paramPartnerId && isValidUUID(paramPartnerId))
+    ? paramPartnerId
+    : null;
 
   const displayName = partnerName || (isGroupChat ? 'North Goa Sunset Circle' : 'Alex Chen');
   const displayAvatar = partnerAvatar || (isGroupChat ? 'https://images.unsplash.com/photo-1512343879784-a960bf40e7f2?w=500' : 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500');
@@ -119,15 +138,16 @@ export default function ChatScreen() {
 
       // Check active live location session
       const activeSess = await getActiveLiveLocationSession({
-        chatGroupId: isGroupChat ? resolvedId : null,
-        targetUserId: !isGroupChat ? 'user-demo-arjun' : null,
+        chatGroupId: targetChatGroupId,
+        matchId: targetMatchId,
+        targetUserId: targetUserId,
         currentUserId,
       });
       setActiveLiveSession(activeSess);
     } catch (err) {
       console.warn('Error loading chat:', err);
     }
-  }, [resolvedId, isGroupChat, currentUserId]);
+  }, [resolvedId, isGroupChat, currentUserId, targetChatGroupId, targetMatchId, targetUserId]);
 
   useEffect(() => {
     let isMounted = true;
@@ -196,7 +216,7 @@ export default function ChatScreen() {
 
     try {
       if (isGroupChat || resolvedId.startsWith('direct-')) {
-        const sent = await sendChatMessage({
+        const res = await sendChatMessage({
           groupId: resolvedId,
           senderId: currentUserId,
           senderName: currentUserName,
@@ -206,34 +226,84 @@ export default function ChatScreen() {
           replyToId: replyParent?.id || null,
         });
 
-        if (sent) {
-          setMessages((prev) => [...prev, sent]);
+        if (res?.success && res.data) {
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === res.data.id)) return prev;
+            return [...prev, res.data];
+          });
           setTimeout(() => {
             flatListRef.current?.scrollToEnd({ animated: true });
           }, 100);
+        } else {
+          // Restore input and reply parent
+          setInputText(content);
+          if (replyParent) setReplyingTo(replyParent);
+
+          if (res?.isVerificationRequired) {
+            Alert.alert(
+              'Identity Verification Required',
+              'You must verify your government ID and selfie before sending messages to travelers.',
+              [
+                { text: 'Later', style: 'cancel' },
+                {
+                  text: 'Verify Now',
+                  onPress: () => router.push('/(auth)/verification'),
+                },
+              ]
+            );
+          } else {
+            Alert.alert('Message Not Sent', res?.error || 'Unable to send message. Please check your connection.');
+          }
         }
       } else {
-        const sent = await sendMessage({
+        const res = await sendMessage({
           matchId: resolvedId,
           senderId: currentUserId,
           content,
         });
-        if (sent) {
-          setMessages((prev) => [...prev, sent]);
+
+        if (res?.success && res.data) {
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === res.data.id)) return prev;
+            return [...prev, res.data];
+          });
           setTimeout(() => {
             flatListRef.current?.scrollToEnd({ animated: true });
           }, 100);
+        } else {
+          // Restore input and reply parent
+          setInputText(content);
+          if (replyParent) setReplyingTo(replyParent);
+
+          if (res?.isVerificationRequired) {
+            Alert.alert(
+              'Identity Verification Required',
+              'You must verify your government ID and selfie before sending messages to travelers.',
+              [
+                { text: 'Later', style: 'cancel' },
+                {
+                  text: 'Verify Now',
+                  onPress: () => router.push('/(auth)/verification'),
+                },
+              ]
+            );
+          } else {
+            Alert.alert('Message Not Sent', res?.error || 'Unable to send message. Please check your connection.');
+          }
         }
       }
     } catch (err) {
       console.warn('Failed to send message:', err);
+      setInputText(content);
+      if (replyParent) setReplyingTo(replyParent);
+      Alert.alert('Message Not Sent', 'An unexpected error occurred while sending.');
     }
   };
 
   // Travel Sharing Handlers
   const handleSharePlace = async (place) => {
     try {
-      const sent = await sendChatMessage({
+      const res = await sendChatMessage({
         groupId: resolvedId,
         senderId: currentUserId,
         senderName: currentUserName,
@@ -242,16 +312,32 @@ export default function ChatScreen() {
         messageType: 'place_share',
         sharedPlaceId: place.id,
       });
-      if (sent) {
-        setMessages((prev) => [...prev, sent]);
+      if (res?.success && res.data) {
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === res.data.id)) return prev;
+          return [...prev, res.data];
+        });
         setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+      } else if (res?.isVerificationRequired) {
+        Alert.alert(
+          'Identity Verification Required',
+          'You must verify your government ID and selfie before sharing places with travelers.',
+          [
+            { text: 'Later', style: 'cancel' },
+            { text: 'Verify Now', onPress: () => router.push('/(auth)/verification') },
+          ]
+        );
+      } else {
+        Alert.alert('Sharing Failed', res?.error || 'Unable to share place.');
       }
-    } catch (err) {}
+    } catch (err) {
+      console.warn('handleSharePlace error:', err);
+    }
   };
 
   const handleShareTrip = async (trip) => {
     try {
-      const sent = await sendChatMessage({
+      const res = await sendChatMessage({
         groupId: resolvedId,
         senderId: currentUserId,
         senderName: currentUserName,
@@ -260,16 +346,32 @@ export default function ChatScreen() {
         messageType: 'trip_share',
         sharedTripId: trip.id,
       });
-      if (sent) {
-        setMessages((prev) => [...prev, sent]);
+      if (res?.success && res.data) {
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === res.data.id)) return prev;
+          return [...prev, res.data];
+        });
         setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+      } else if (res?.isVerificationRequired) {
+        Alert.alert(
+          'Identity Verification Required',
+          'You must verify your government ID and selfie before sharing trips with travelers.',
+          [
+            { text: 'Later', style: 'cancel' },
+            { text: 'Verify Now', onPress: () => router.push('/(auth)/verification') },
+          ]
+        );
+      } else {
+        Alert.alert('Sharing Failed', res?.error || 'Unable to share trip.');
       }
-    } catch (err) {}
+    } catch (err) {
+      console.warn('handleShareTrip error:', err);
+    }
   };
 
   const handleShareHangout = async (hangout) => {
     try {
-      const sent = await sendChatMessage({
+      const res = await sendChatMessage({
         groupId: resolvedId,
         senderId: currentUserId,
         senderName: currentUserName,
@@ -288,37 +390,87 @@ export default function ChatScreen() {
           participants_count: hangout.members?.length || 2,
         },
       });
-      if (sent) {
-        setMessages((prev) => [...prev, sent]);
+      if (res?.success && res.data) {
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === res.data.id)) return prev;
+          return [...prev, res.data];
+        });
         setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+      } else if (res?.isVerificationRequired) {
+        Alert.alert(
+          'Identity Verification Required',
+          'You must verify your government ID and selfie before sharing hangouts with travelers.',
+          [
+            { text: 'Later', style: 'cancel' },
+            { text: 'Verify Now', onPress: () => router.push('/(auth)/verification') },
+          ]
+        );
+      } else {
+        Alert.alert('Sharing Failed', res?.error || 'Unable to share hangout.');
       }
-    } catch (err) {}
+    } catch (err) {
+      console.warn('handleShareHangout error:', err);
+    }
   };
 
-  const handleSharePhoto = async (photoUrl) => {
+  const handleSharePhoto = async (photoUrl, caption = '') => {
     try {
-      const sent = await sendChatMessage({
-        groupId: resolvedId,
-        senderId: currentUserId,
-        senderName: currentUserName,
-        senderAvatar: currentUserAvatar,
-        content: 'Shared a travel photograph',
-        messageType: 'image',
-        attachmentUrl: photoUrl,
-      });
-      if (sent) {
-        setMessages((prev) => [...prev, sent]);
-        setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+      const photoCaption = caption?.trim() || 'Shared a travel photograph';
+      let res;
+
+      if (isGroupChat || resolvedId.startsWith('direct-')) {
+        res = await sendChatMessage({
+          groupId: resolvedId,
+          senderId: currentUserId,
+          senderName: currentUserName,
+          senderAvatar: currentUserAvatar,
+          content: photoCaption,
+          messageType: 'image',
+          attachmentUrl: photoUrl,
+        });
+      } else {
+        // One-to-one match chat
+        res = await sendMessage({
+          matchId: resolvedId,
+          senderId: currentUserId,
+          content: photoCaption,
+          mediaUrl: photoUrl,
+          attachmentUrl: photoUrl,
+        });
       }
-    } catch (err) {}
+
+      if (res?.success && res.data) {
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === res.data.id)) return prev;
+          return [...prev, res.data];
+        });
+        setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+      } else if (res?.isVerificationRequired) {
+        Alert.alert(
+          'Identity Verification Required',
+          'You must verify your government ID and selfie before sharing photos with travelers.',
+          [
+            { text: 'Later', style: 'cancel' },
+            { text: 'Verify Now', onPress: () => router.push('/(auth)/verification') },
+          ]
+        );
+      } else {
+        Alert.alert('Sharing Failed', res?.error || 'Unable to share photo.');
+      }
+    } catch (err) {
+      console.warn('handleSharePhoto error:', err);
+      Alert.alert('Sharing Failed', 'An unexpected error occurred while sharing your photo.');
+    }
   };
 
   // Live Location session start / stop handlers
   const handleLiveSessionStarted = async (session) => {
     setActiveLiveSession(session);
+    setSelectedMapSession(session);
+    setLiveLocationMapVisible(true);
     try {
       const modeText = session.privacy_mode === 'approximate' ? 'Approximate' : 'Precise';
-      const sent = await sendChatMessage({
+      const res = await sendChatMessage({
         groupId: resolvedId,
         senderId: currentUserId,
         senderName: currentUserName,
@@ -327,13 +479,51 @@ export default function ChatScreen() {
         messageType: 'live_location_share',
         metadata: session,
       });
-      if (sent) {
-        setMessages((prev) => [...prev, sent]);
+      if (res?.success && res.data) {
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === res.data.id)) return prev;
+          return [...prev, res.data];
+        });
         setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+      } else if (res?.isVerificationRequired) {
+        Alert.alert(
+          'Identity Verification Required',
+          'You must verify your government ID and selfie before sharing live location with travelers.',
+          [
+            { text: 'Later', style: 'cancel' },
+            { text: 'Verify Now', onPress: () => router.push('/(auth)/verification') },
+          ]
+        );
       }
     } catch (err) {
       console.warn('Live location session message error:', err);
     }
+  };
+
+  const handleOpenSharePicker = () => {
+    if (isSupabaseConfigured && profile && profile.verification_status !== 'verified') {
+      Alert.alert(
+        'Identity Verification Required',
+        'You must verify your government ID and selfie before sharing travel cards or live location.',
+        [
+          { text: 'Later', style: 'cancel' },
+          { text: 'Verify Now', onPress: () => router.push('/(auth)/verification') },
+        ]
+      );
+      return;
+    }
+    setSharePickerVisible(true);
+  };
+
+  const handleOpenLiveLocationConsent = () => {
+    if (isSupabaseConfigured && !targetChatGroupId && !targetMatchId && !targetUserId) {
+      Alert.alert(
+        'Unable to Share Location',
+        'An authorized conversation (chat group or match) is required to share your live location.'
+      );
+      return;
+    }
+    setLiveLocationConsentVisible(true);
   };
 
   const handleLiveSessionStopped = (sessionId) => {
@@ -404,7 +594,8 @@ export default function ChatScreen() {
   const renderMessageItem = ({ item, index }) => {
     const isMine = item.sender_id === currentUserId;
     const isSystem = item.message_type === 'system';
-    const isImage = item.message_type === 'image' && item.attachment_url;
+    const photoUrl = item.attachment_url || item.media_url || null;
+    const isImage = (item.message_type === 'image' && Boolean(photoUrl)) || Boolean(item.media_url);
     const isTravelCard =
       item.message_type === 'place_share' ||
       item.message_type === 'trip_share' ||
@@ -492,10 +683,27 @@ export default function ChatScreen() {
               )}
 
               {/* Photo Message */}
-              {isImage && (
-                <View style={styles.imageAttachmentBox}>
-                  <Image source={{ uri: item.attachment_url }} style={styles.imageAttachment} resizeMode="cover" />
-                </View>
+              {isImage && photoUrl && (
+                <TouchableOpacity
+                  activeOpacity={0.9}
+                  onPress={() =>
+                    setViewingPhoto({
+                      url: photoUrl,
+                      senderName: item.sender_name || (isMine ? currentUserName : displayName),
+                      createdAt: item.created_at,
+                      caption:
+                        item.content && item.content !== 'Shared a travel photograph'
+                          ? item.content
+                          : null,
+                    })
+                  }
+                  style={styles.imageAttachmentBox}
+                >
+                  <Image source={{ uri: photoUrl }} style={styles.imageAttachment} resizeMode="cover" />
+                  <View style={styles.imageExpandBadge}>
+                    <Ionicons name="expand" size={13} color="#FAF8F3" />
+                  </View>
+                </TouchableOpacity>
               )}
 
               {/* Text Content */}
@@ -599,7 +807,20 @@ export default function ChatScreen() {
           <TouchableOpacity
             style={styles.headerIconBtn}
             activeOpacity={0.7}
-            onPress={() => setLocationChoiceModalVisible(true)}
+            onPress={() => {
+              if (isSupabaseConfigured && profile && profile.verification_status !== 'verified') {
+                Alert.alert(
+                  'Identity Verification Required',
+                  'You must verify your government ID and selfie before sharing location.',
+                  [
+                    { text: 'Later', style: 'cancel' },
+                    { text: 'Verify Now', onPress: () => router.push('/(auth)/verification') },
+                  ]
+                );
+                return;
+              }
+              setLocationChoiceModalVisible(true);
+            }}
           >
             <Ionicons name="location-outline" size={20} color="#171817" />
           </TouchableOpacity>
@@ -663,6 +884,22 @@ export default function ChatScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}
       >
+        {/* Verification Required Notice */}
+        {isSupabaseConfigured && profile && profile.verification_status !== 'verified' && (
+          <TouchableOpacity
+            style={styles.verificationNoticeBar}
+            activeOpacity={0.8}
+            onPress={() => router.push('/(auth)/verification')}
+          >
+            <Ionicons name="shield-outline" size={14} color="#D97706" />
+            <Text style={styles.verificationNoticeText}>
+              ID verification required to send messages.{' '}
+              <Text style={styles.verificationNoticeLink}>Verify profile</Text>
+            </Text>
+            <Ionicons name="chevron-forward" size={12} color="#D97706" />
+          </TouchableOpacity>
+        )}
+
         {/* Reply Bar Preview */}
         {replyingTo && (
           <View style={styles.replyPreviewBar}>
@@ -684,7 +921,7 @@ export default function ChatScreen() {
           <TouchableOpacity
             style={styles.attachBtn}
             activeOpacity={0.8}
-            onPress={() => setSharePickerVisible(true)}
+            onPress={handleOpenSharePicker}
           >
             <Ionicons name="add" size={22} color="#171817" />
           </TouchableOpacity>
@@ -721,7 +958,7 @@ export default function ChatScreen() {
         onShareTrip={handleShareTrip}
         onShareHangout={handleShareHangout}
         onSharePhoto={handleSharePhoto}
-        onStartLiveLocation={() => setLiveLocationConsentVisible(true)}
+        onStartLiveLocation={handleOpenLiveLocationConsent}
         onShareMeetingSpot={() => setLocationModalVisible(true)}
         userId={currentUserId}
       />
@@ -759,7 +996,8 @@ export default function ChatScreen() {
       {selectedHangoutId && (
         <HangoutDetailModal
           visible={Boolean(selectedHangoutId)}
-          hangoutId={selectedHangoutId}
+          hangout={typeof selectedHangoutId === 'object' ? selectedHangoutId : { id: selectedHangoutId }}
+          currentUser={user}
           onClose={() => setSelectedHangoutId(null)}
         />
       )}
@@ -796,7 +1034,7 @@ export default function ChatScreen() {
               activeOpacity={0.8}
               onPress={() => {
                 setLocationChoiceModalVisible(false);
-                setLiveLocationConsentVisible(true);
+                handleOpenLiveLocationConsent();
               }}
             >
               <View style={[styles.choiceIconCircle, { backgroundColor: '#171817' }]}>
@@ -835,8 +1073,9 @@ export default function ChatScreen() {
         visible={liveLocationConsentVisible}
         onClose={() => setLiveLocationConsentVisible(false)}
         targetName={displayName}
-        targetUserId={!isGroupChat ? 'user-demo-arjun' : null}
-        chatGroupId={isGroupChat ? resolvedId : null}
+        targetUserId={targetUserId}
+        matchId={targetMatchId}
+        chatGroupId={targetChatGroupId}
         currentUserId={currentUserId}
         onSessionStarted={handleLiveSessionStarted}
       />
@@ -857,6 +1096,51 @@ export default function ChatScreen() {
         reportedUserId="user-demo-arjun"
         reportedUserName={displayName}
       />
+
+      {/* Interactive Full-Screen Photo Viewer Modal */}
+      <Modal
+        visible={Boolean(viewingPhoto)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setViewingPhoto(null)}
+      >
+        <View style={styles.viewerBackdrop}>
+          <View style={[styles.viewerHeader, { paddingTop: Math.max(insets.top, 20) }]}>
+            <View style={{ flex: 1, marginRight: 12 }}>
+              <Text style={styles.viewerSender} numberOfLines={1}>
+                {viewingPhoto?.senderName || 'Travel Photograph'}
+              </Text>
+              {viewingPhoto?.createdAt && (
+                <Text style={styles.viewerTime}>{formatTime(viewingPhoto.createdAt)}</Text>
+              )}
+            </View>
+            <TouchableOpacity
+              onPress={() => setViewingPhoto(null)}
+              style={styles.viewerCloseBtn}
+              activeOpacity={0.7}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            >
+              <Ionicons name="close" size={22} color="#FAF8F3" />
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.viewerImageContainer}>
+            {viewingPhoto?.url && (
+              <Image
+                source={{ uri: viewingPhoto.url }}
+                style={styles.viewerFullImage}
+                resizeMode="contain"
+              />
+            )}
+          </View>
+
+          {viewingPhoto?.caption && (
+            <View style={[styles.viewerCaptionBox, { paddingBottom: Math.max(insets.bottom, 24) }]}>
+              <Text style={styles.viewerCaptionText}>{viewingPhoto.caption}</Text>
+            </View>
+          )}
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -1057,10 +1341,76 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     overflow: 'hidden',
     marginBottom: 6,
+    position: 'relative',
   },
   imageAttachment: {
     width: '100%',
     height: '100%',
+  },
+  imageExpandBadge: {
+    position: 'absolute',
+    bottom: 6,
+    right: 6,
+    backgroundColor: 'rgba(23, 24, 23, 0.75)',
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  viewerBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 16, 15, 0.96)',
+    justifyContent: 'space-between',
+  },
+  viewerHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingBottom: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: 'rgba(250, 248, 243, 0.1)',
+  },
+  viewerSender: {
+    color: '#FAF8F3',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  viewerTime: {
+    color: '#A19E95',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  viewerCloseBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255, 255, 255, 0.15)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  viewerImageContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 12,
+  },
+  viewerFullImage: {
+    width: '100%',
+    height: '100%',
+  },
+  viewerCaptionBox: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    alignItems: 'center',
+    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+  },
+  viewerCaptionText: {
+    color: '#FAF8F3',
+    fontSize: 14,
+    textAlign: 'center',
+    lineHeight: 20,
   },
   reactionsStrip: {
     flexDirection: 'row',
@@ -1274,5 +1624,27 @@ const styles = StyleSheet.create({
     color: '#77766F',
     marginTop: 2,
     lineHeight: 15,
+  },
+  /* Verification Notice Bar */
+  verificationNoticeBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FEF3C7',
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: '#FDE68A',
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+    gap: 8,
+  },
+  verificationNoticeText: {
+    flex: 1,
+    fontSize: 12,
+    color: '#92400E',
+    fontWeight: '500',
+  },
+  verificationNoticeLink: {
+    fontWeight: '700',
+    textDecorationLine: 'underline',
   },
 });

@@ -29,6 +29,14 @@ import { supabase, isSupabaseConfigured } from '../../lib/supabaseClient';
 import CalendarPickerModal from '../../components/ui/CalendarPickerModal';
 import { getDestinationImage, resolveDestinationImageUri } from '../../lib/destinationImageResolver';
 import TripTimelineView from '../../components/TripTimelineView';
+import {
+  getUserTrips,
+  createTrip,
+  updateTrip,
+  deleteTrip,
+  validateTripDates,
+  USER_TRIPS_STORAGE_PREFIX,
+} from '../../lib/tripPlanner';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 const TRIPS_STORAGE_KEY = '@solo_traveler_stored_trips';
@@ -64,7 +72,7 @@ function formatTripDates(from, to) {
 export default function TripsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const { colors, isDark } = useTheme();
 
   // 'upcoming' (active) | 'past' (completed)
@@ -125,104 +133,118 @@ export default function TripsScreen() {
 
   useEffect(() => {
     loadTrips();
-  }, []);
+  }, [user?.id]);
 
   const loadTrips = async () => {
+    const storageKey = USER_TRIPS_STORAGE_PREFIX + (user?.id || 'guest');
     // 1. Instant local hydration first (zero blocking delay)
     try {
-      const stored = await AsyncStorage.getItem(TRIPS_STORAGE_KEY);
+      const stored = await AsyncStorage.getItem(storageKey);
       if (stored) {
         setTrips(JSON.parse(stored));
         setLoading(false);
-      } else {
+      } else if (!isSupabaseConfigured && (!user?.id || String(user.id).startsWith('user-demo'))) {
         setTrips(DEMO_MY_TRIPS);
         setLoading(false);
-        AsyncStorage.setItem(TRIPS_STORAGE_KEY, JSON.stringify(DEMO_MY_TRIPS)).catch(() => {});
+      } else {
+        setTrips([]);
+        setLoading(false);
       }
     } catch {
-      setTrips(DEMO_MY_TRIPS);
+      setTrips([]);
       setLoading(false);
     }
 
-    // 2. Silent background sync with Supabase (if configured)
-    if (isSupabaseConfigured && user?.id) {
+    // 2. Fetch fresh trips for authenticated user from Supabase
+    if (user?.id) {
       try {
         const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('Trips query timeout')), 2500)
+          setTimeout(() => reject(new Error('Trips query timeout')), 3500)
         );
-        const fetchPromise = supabase
-          .from('trips')
-          .select('*')
-          .eq('user_id', user.id)
-          .order('date_from', { ascending: true });
-
-        const { data, error } = await Promise.race([fetchPromise, timeoutPromise]);
-        if (!error && data && data.length > 0) {
+        const data = await Promise.race([getUserTrips(user.id), timeoutPromise]);
+        if (Array.isArray(data)) {
           setTrips(data);
-          AsyncStorage.setItem(TRIPS_STORAGE_KEY, JSON.stringify(data)).catch(() => {});
         }
       } catch (err) {
-        // Silently keep local cached trips
+        // Silently keep local cached trips on network failure
+      } finally {
+        setLoading(false);
       }
     }
   };
 
+  const handleOpenPostModal = () => {
+    if (isSupabaseConfigured && profile && profile.verification_status !== 'verified') {
+      Alert.alert(
+        'Identity Verification Required 🛡️',
+        'To publish trips on MaybeWe, identity verification is required to keep all travelers safe.',
+        [
+          { text: 'Later', style: 'cancel' },
+          { text: 'Verify Identity', onPress: () => router.push('/(auth)/verification') },
+        ]
+      );
+      return;
+    }
+    setPostModalVisible(true);
+  };
+
   const handleCreateTrip = async () => {
+    if (isPosting) return;
+
     if (!destination.trim() || !dateFrom.trim() || !dateTo.trim()) {
-      Alert.alert('Missing Details', 'Please specify destination and dates.');
+      Alert.alert('Missing Details', 'Please specify destination and travel dates.');
+      return;
+    }
+
+    const dateCheck = validateTripDates(dateFrom, dateTo);
+    if (!dateCheck.valid) {
+      Alert.alert('Invalid Travel Dates', dateCheck.error);
+      return;
+    }
+
+    if (!user?.id) {
+      Alert.alert('Sign In Required', 'Please sign in to publish travel itineraries.');
       return;
     }
 
     setIsPosting(true);
     const coverUrl = resolveDestinationImageUri(destination.trim());
-    const newTrip = {
-      id: `trip-${Date.now()}`,
-      user_id: user?.id || 'current-user-uuid-101',
-      destination: destination.trim(),
-      date_from: dateFrom.trim(),
-      date_to: dateTo.trim(),
-      travel_style: selectedStyle,
-      looking_for: selectedLookingFor,
-      cover_url: coverUrl,
-      status: 'active',
-      created_at: new Date().toISOString(),
-      matched_count: 3,
-    };
 
-    if (isSupabaseConfigured && user?.id) {
-      try {
-        const dbPayload = {
-          user_id: user.id,
-          destination: destination.trim(),
-          date_from: dateFrom.trim(),
-          date_to: dateTo.trim(),
-          travel_style: selectedStyle,
-          looking_for: selectedLookingFor,
-          cover_url: coverUrl,
-          status: 'active',
-        };
-
-        const { data, error } = await supabase
-          .from('trips')
-          .insert([dbPayload])
-          .select()
-          .single();
-
-        if (!error && data) {
-          newTrip.id = data.id;
-        } else if (error) {
-          console.warn('Supabase trip insert error:', error);
-        }
-      } catch (err) {
-        console.warn('Supabase trip insert error:', err);
-      }
-    }
-
-    const updated = [newTrip, ...trips];
-    setTrips(updated);
-    await AsyncStorage.setItem(TRIPS_STORAGE_KEY, JSON.stringify(updated));
+    const result = await createTrip(
+      {
+        destination: destination.trim(),
+        date_from: dateFrom.trim(),
+        date_to: dateTo.trim(),
+        travel_style: selectedStyle,
+        looking_for: selectedLookingFor,
+        cover_url: coverUrl,
+      },
+      user.id
+    );
 
     setIsPosting(false);
+
+    if (!result.success) {
+      if (result.isVerificationRequired) {
+        Alert.alert(
+          'Identity Verification Required 🛡️',
+          result.error || 'To publish trips on MaybeWe, identity verification is required to keep all travelers safe.',
+          [
+            { text: 'Later', style: 'cancel' },
+            { text: 'Verify Identity', onPress: () => router.push('/(auth)/verification') },
+          ]
+        );
+      } else if (result.isDuplicate) {
+        Alert.alert('Duplicate Trip', result.error);
+      } else {
+        Alert.alert('Trip Creation Failed', result.error || 'Could not save trip to server. Please try again.');
+      }
+      return;
+    }
+
+    // Success! Prepend trip to state
+    const updated = [result.trip, ...trips.filter((t) => t.id !== result.trip.id)];
+    setTrips(updated);
     setPostModalVisible(false);
     resetPostForm();
     Alert.alert('Trip Published! ✈️', 'Your itinerary is active and visible to overlapping travelers.');
@@ -231,17 +253,24 @@ export default function TripsScreen() {
   const handleCancelTrip = (tripId) => {
     Alert.alert(
       'Cancel Trip',
-      'Are you sure you want to cancel this trip itinerary? It will be archived.',
+      'Are you sure you want to cancel this trip itinerary? It will be removed.',
       [
         { text: 'Keep Active', style: 'cancel' },
         {
           text: 'Cancel Trip',
           style: 'destructive',
           onPress: async () => {
-            const updated = trips.map((t) => (t.id === tripId ? { ...t, status: 'cancelled' } : t));
+            if (user?.id) {
+              const res = await deleteTrip(tripId, user.id);
+              if (!res.success) {
+                Alert.alert('Delete Failed', res.error || 'Could not delete trip from server.');
+                return;
+              }
+            }
+            const updated = trips.filter((t) => t.id !== tripId);
             setTrips(updated);
-            await AsyncStorage.setItem(TRIPS_STORAGE_KEY, JSON.stringify(updated));
             if (viewModalVisible) setViewModalVisible(false);
+            Alert.alert('Trip Cancelled', 'Your trip itinerary has been removed.');
           },
         },
       ]
@@ -251,70 +280,64 @@ export default function TripsScreen() {
   const openEditModal = (trip) => {
     setEditingTripId(trip.id);
     setEditDestination(trip.destination || '');
-    setEditDateFrom(trip.date_from || '');
-    setEditDateTo(trip.date_to || '');
+    setEditDateFrom(trip.date_from || trip.start_date || '');
+    setEditDateTo(trip.date_to || trip.end_date || '');
     setEditStyle(trip.travel_style || TRIP_STYLES[0]);
     setEditLookingFor(trip.looking_for || LOOKING_FOR_OPTIONS[0]);
     setEditModalVisible(true);
   };
 
   const handleSaveEditTrip = async () => {
+    if (isSavingEdit) return;
+
     if (!editDestination.trim() || !editDateFrom.trim() || !editDateTo.trim()) {
       Alert.alert('Missing Info', 'Please provide a destination and travel dates.');
       return;
     }
 
-    setIsSavingEdit(true);
-    const coverUrl = resolveDestinationImageUri(editDestination.trim());
-    const updatedTrips = trips.map((t) => {
-      if (t.id === editingTripId) {
-        return {
-          ...t,
-          destination: editDestination.trim(),
-          date_from: editDateFrom.trim(),
-          date_to: editDateTo.trim(),
-          travel_style: editStyle,
-          looking_for: editLookingFor,
-          cover_url: coverUrl,
-        };
-      }
-      return t;
-    });
-
-    setTrips(updatedTrips);
-    await AsyncStorage.setItem(TRIPS_STORAGE_KEY, JSON.stringify(updatedTrips));
-
-    if (isSupabaseConfigured && user?.id) {
-      try {
-        await supabase
-          .from('trips')
-          .update({
-            destination: editDestination.trim(),
-            date_from: editDateFrom.trim(),
-            date_to: editDateTo.trim(),
-            travel_style: editStyle,
-            looking_for: editLookingFor,
-            cover_url: coverUrl,
-          })
-          .eq('id', editingTripId)
-          .eq('user_id', user.id);
-      } catch (err) {
-        console.warn('Error updating Supabase trip:', err);
-      }
+    const dateCheck = validateTripDates(editDateFrom, editDateTo);
+    if (!dateCheck.valid) {
+      Alert.alert('Invalid Travel Dates', dateCheck.error);
+      return;
     }
 
-    setIsSavingEdit(false);
-    setEditModalVisible(false);
-    if (selectedTrip && selectedTrip.id === editingTripId) {
-      setSelectedTrip({
-        ...selectedTrip,
+    setIsSavingEdit(true);
+
+    const result = await updateTrip(
+      editingTripId,
+      {
         destination: editDestination.trim(),
         date_from: editDateFrom.trim(),
         date_to: editDateTo.trim(),
         travel_style: editStyle,
         looking_for: editLookingFor,
-        cover_url: coverUrl,
-      });
+      },
+      user?.id
+    );
+
+    setIsSavingEdit(false);
+
+    if (!result.success) {
+      if (result.isVerificationRequired) {
+        Alert.alert(
+          'Identity Verification Required 🛡️',
+          result.error || 'To update trips on MaybeWe, identity verification is required.',
+          [
+            { text: 'Later', style: 'cancel' },
+            { text: 'Verify Identity', onPress: () => router.push('/(auth)/verification') },
+          ]
+        );
+      } else {
+        Alert.alert('Update Failed', result.error || 'Could not save trip changes to server.');
+      }
+      return;
+    }
+
+    const updatedTrips = trips.map((t) => (t.id === editingTripId ? result.trip : t));
+    setTrips(updatedTrips);
+    setEditModalVisible(false);
+    if (selectedTrip && selectedTrip.id === editingTripId) {
+      setSelectedTrip(result.trip);
     }
     Alert.alert('Trip Updated! ✈️', 'Your itinerary changes have been saved.');
   };
@@ -352,7 +375,7 @@ export default function TripsScreen() {
 
             {/* Primary Action Button: + Plan a Trip */}
             <TouchableOpacity
-              onPress={() => setPostModalVisible(true)}
+              onPress={handleOpenPostModal}
               style={styles.planTripBtn}
               activeOpacity={0.85}
               accessibilityLabel="Plan a Trip"
@@ -533,7 +556,7 @@ export default function TripsScreen() {
             </Text>
             <TouchableOpacity
               style={styles.emptyActionBtn}
-              onPress={() => setPostModalVisible(true)}
+              onPress={handleOpenPostModal}
               activeOpacity={0.85}
             >
               <View

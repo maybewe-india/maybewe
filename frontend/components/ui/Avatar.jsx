@@ -25,11 +25,26 @@ export default function Avatar({
     : '?';
 
   const ringSize = size + 6;
+  const getRingColors = () => {
+    switch (ringVariant) {
+      case 'lavender':
+        return ['#CBD5E1', '#E2E8F0'];
+      case 'peach':
+        return [colors?.mutedTerracotta || '#A96F5C', colors?.champagne || '#E7D3B5'];
+      case 'gold':
+        return [colors?.champagne || '#E7D3B5', '#F5EEE5'];
+      case 'default':
+      default:
+        return ['#E2E8F0', '#F1F5F9'];
+    }
+  };
+
+  const computedColors = getRingColors();
   const ringColors =
-    ringVariant === 'lavender'
-      ? ['#CBD5E1', '#E2E8F0']
-      : ringVariant === 'peach'
-      ? [colors.peach, colors.sunset]
+    Array.isArray(computedColors) &&
+    computedColors.length >= 2 &&
+    computedColors.every((c) => typeof c === 'string' && c.length > 0)
+      ? computedColors
       : ['#E2E8F0', '#F1F5F9'];
 
   return (

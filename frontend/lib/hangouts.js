@@ -114,7 +114,7 @@ export async function fetchUserHangouts(userId) {
         `)
         .order('created_at', { ascending: false });
 
-      if (!error && Array.isArray(data) && data.length > 0) {
+      if (!error && Array.isArray(data)) {
         return data;
       }
     }
@@ -216,12 +216,7 @@ export async function createHangout(hangoutData, userId = null) {
     });
   }
 
-  // Persist locally
-  const currentHangouts = await fetchUserHangouts(finalCreatorId);
-  const updated = [newHangout, ...currentHangouts];
-  await AsyncStorage.setItem(HANGOUTS_STORAGE_KEY, JSON.stringify(updated));
-
-  // Sync to Supabase if available
+  // If Supabase is connected, attempt server write first
   if (isSupabaseConfigured && creatorId) {
     try {
       const { data: dbHangout, error } = await supabase
@@ -240,59 +235,116 @@ export async function createHangout(hangoutData, userId = null) {
         .select()
         .single();
 
-      if (!error && dbHangout) {
+      if (error) {
+        console.warn('Supabase createHangout error:', error);
+        const isRls = error.code === '42501' ||
+          error.message?.toLowerCase().includes('row-level security') ||
+          error.message?.toLowerCase().includes('policy');
+        const errObj = new Error(
+          isRls
+            ? 'Identity verification is required to create hangouts.'
+            : (error.message || 'Failed to create hangout.')
+        );
+        errObj.isVerificationRequired = isRls;
+        errObj.code = error.code;
+        errObj.success = false;
+        throw errObj;
+      }
+
+      if (dbHangout) {
+        newHangout.id = dbHangout.id;
+
         // Add creator as organizer
-        await supabase.from('hangout_group_members').insert([
-          {
-            hangout_id: dbHangout.id,
-            user_id: creatorId,
-            role: 'organizer',
-            status: 'joined',
-          },
-        ]);
+        try {
+          await supabase.from('hangout_group_members').insert([
+            {
+              hangout_id: dbHangout.id,
+              user_id: creatorId,
+              role: 'organizer',
+              status: 'joined',
+            },
+          ]);
+        } catch (mErr) {
+          console.warn('Error adding creator to hangout_group_members:', mErr);
+        }
 
         // Add invited members
         for (const member of invitedMembers) {
-          if (member.id && member.id !== creatorId) {
-            await supabase.from('hangout_group_members').insert([
-              {
-                hangout_id: dbHangout.id,
-                user_id: member.id,
-                role: 'member',
-                status: 'joined',
-              },
-            ]);
+          const mId = member.id || member.user_id;
+          if (mId && mId !== creatorId) {
+            try {
+              await supabase.from('hangout_group_members').insert([
+                {
+                  hangout_id: dbHangout.id,
+                  user_id: mId,
+                  role: 'member',
+                  status: 'joined',
+                },
+              ]);
 
-            // Notification foundation
-            logNotificationEvent({
-              userId: member.id,
-              actorId: creatorId,
-              type: 'hangout_invite',
-              entityId: dbHangout.id,
-              title: 'Hangout Invitation',
-              message: `${creatorName} invited you to "${title}" in ${destination}.`,
-            });
+              logNotificationEvent({
+                userId: mId,
+                actorId: creatorId,
+                type: 'hangout_invite',
+                entityId: dbHangout.id,
+                title: 'Hangout Invitation',
+                message: `${creatorName} invited you to "${title}" in ${destination}.`,
+              });
+            } catch (invErr) {
+              console.warn('Error adding invited member to hangout:', invErr);
+            }
           }
         }
 
         // Add initial suggestion
         if (initialPlaceId) {
-          await supabase.from('hangout_place_suggestions').insert([
-            {
-              hangout_id: dbHangout.id,
-              place_id: initialPlaceId,
-              suggested_by: creatorId,
-              notes: 'Initial suggestion',
-            },
-          ]);
+          try {
+            await supabase.from('hangout_place_suggestions').insert([
+              {
+                hangout_id: dbHangout.id,
+                place_id: initialPlaceId,
+                suggested_by: creatorId,
+                notes: 'Initial suggestion',
+              },
+            ]);
+          } catch (sErr) {}
         }
+
+        // Cache to local store
+        try {
+          const currentHangouts = await fetchUserHangouts(finalCreatorId);
+          const updated = [newHangout, ...currentHangouts];
+          await AsyncStorage.setItem(HANGOUTS_STORAGE_KEY, JSON.stringify(updated));
+        } catch {}
+
+        // Link / create dedicated group chat for this hangout
+        try {
+          await getOrCreateHangoutChat(newHangout.id, finalCreatorId, {
+            title: newHangout.title,
+            description: newHangout.description,
+            destination: newHangout.destination,
+            members: newHangout.members,
+          });
+        } catch (err) {
+          console.warn('Hangout chat creation notice:', err);
+        }
+
+        return { ...newHangout, success: true };
       }
     } catch (e) {
+      if (e.isVerificationRequired || e.code === '42501' || e.success === false) {
+        throw e;
+      }
       console.warn('Error creating hangout in Supabase:', e);
+      throw e;
     }
   }
 
-  // Link / create dedicated group chat for this hangout
+  // Demo fallback — strictly when Supabase is NOT configured
+  const currentHangouts = await fetchUserHangouts(finalCreatorId);
+  const updated = [newHangout, ...currentHangouts];
+  await AsyncStorage.setItem(HANGOUTS_STORAGE_KEY, JSON.stringify(updated));
+
   try {
     await getOrCreateHangoutChat(newHangout.id, finalCreatorId, {
       title: newHangout.title,
@@ -304,7 +356,7 @@ export async function createHangout(hangoutData, userId = null) {
     console.warn('Hangout chat creation notice:', err);
   }
 
-  return newHangout;
+  return { ...newHangout, success: true, isDemo: true };
 }
 
 /**
@@ -316,19 +368,19 @@ export async function addHangoutMember(hangoutId, memberOrUserId, role = 'member
 
   const currentHangouts = await fetchUserHangouts();
   const hangoutIndex = currentHangouts.findIndex((h) => h.id === hangoutId);
-  if (hangoutIndex === -1) {
+  if (hangoutIndex === -1 && !isSupabaseConfigured) {
     throw new Error('Hangout not found.');
   }
 
-  const hangout = currentHangouts[hangoutIndex];
-  hangout.members = hangout.members || [];
-
-  const existingMember = hangout.members.find(
-    (m) => m.id === memberId || m.user_id === memberId
-  );
-
-  if (existingMember) {
-    return { success: true, alreadyMember: true, member: existingMember };
+  const hangout = hangoutIndex !== -1 ? currentHangouts[hangoutIndex] : null;
+  if (hangout) {
+    hangout.members = hangout.members || [];
+    const existingMember = hangout.members.find(
+      (m) => m.id === memberId || m.user_id === memberId
+    );
+    if (existingMember) {
+      return { success: true, alreadyMember: true, member: existingMember };
+    }
   }
 
   const newMember = {
@@ -339,22 +391,45 @@ export async function addHangoutMember(hangoutId, memberOrUserId, role = 'member
     status: 'joined',
   };
 
-  hangout.members.push(newMember);
-  await AsyncStorage.setItem(HANGOUTS_STORAGE_KEY, JSON.stringify(currentHangouts));
-
-  if (isSupabaseConfigured) {
+  if (isSupabaseConfigured && memberId) {
     try {
-      await supabase.from('hangout_group_members').insert([
+      const { data, error } = await supabase.from('hangout_group_members').insert([
         {
           hangout_id: hangoutId,
           user_id: memberId,
           role: role,
           status: 'joined',
         },
-      ]);
+      ]).select().single();
+
+      if (error) {
+        console.warn('Supabase addHangoutMember error:', error);
+        const isRls = error.code === '42501' ||
+          error.message?.toLowerCase().includes('row-level security') ||
+          error.message?.toLowerCase().includes('policy');
+        const errObj = new Error(
+          isRls
+            ? 'Identity verification is required to join hangouts.'
+            : (error.message || 'Failed to join hangout.')
+        );
+        errObj.isVerificationRequired = isRls;
+        errObj.code = error.code;
+        errObj.success = false;
+        throw errObj;
+      }
     } catch (e) {
+      if (e.isVerificationRequired || e.code === '42501' || e.success === false) {
+        throw e;
+      }
       console.warn('Error adding hangout member to Supabase:', e);
+      throw e;
     }
+  }
+
+  // Update local cache
+  if (hangout) {
+    hangout.members.push(newMember);
+    await AsyncStorage.setItem(HANGOUTS_STORAGE_KEY, JSON.stringify(currentHangouts));
   }
 
   try {
@@ -368,16 +443,27 @@ export async function addHangoutMember(hangoutId, memberOrUserId, role = 'member
  * Remove a member from a hangout
  */
 export async function removeHangoutMember(hangoutId, memberId) {
+  if (isSupabaseConfigured && memberId) {
+    try {
+      await supabase
+        .from('hangout_group_members')
+        .delete()
+        .eq('hangout_id', hangoutId)
+        .eq('user_id', memberId);
+    } catch (err) {
+      console.warn('Supabase removeHangoutMember error:', err);
+    }
+  }
+
   const currentHangouts = await fetchUserHangouts();
   const hangoutIndex = currentHangouts.findIndex((h) => h.id === hangoutId);
-  if (hangoutIndex === -1) return { success: false };
-
-  const hangout = currentHangouts[hangoutIndex];
-  hangout.members = (hangout.members || []).filter(
-    (m) => m.id !== memberId && m.user_id !== memberId
-  );
-
-  await AsyncStorage.setItem(HANGOUTS_STORAGE_KEY, JSON.stringify(currentHangouts));
+  if (hangoutIndex !== -1) {
+    const hangout = currentHangouts[hangoutIndex];
+    hangout.members = (hangout.members || []).filter(
+      (m) => m.id !== memberId && m.user_id !== memberId
+    );
+    await AsyncStorage.setItem(HANGOUTS_STORAGE_KEY, JSON.stringify(currentHangouts));
+  }
   return { success: true };
 }
 

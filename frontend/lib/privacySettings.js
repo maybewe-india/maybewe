@@ -25,7 +25,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES = {
 /**
  * Get user privacy settings with fallback
  */
-export async function getUserPrivacySettings(userId = 'user-demo-priya') {
+export async function getUserPrivacySettings(userId = null) {
   if (!userId) return { ...DEFAULT_PRIVACY_SETTINGS };
 
   try {
@@ -102,7 +102,7 @@ export async function updateUserPrivacySettings(userId, newSettings) {
 /**
  * Get user notification preferences
  */
-export async function getUserNotificationPreferences(userId = 'user-demo-priya') {
+export async function getUserNotificationPreferences(userId = null) {
   if (!userId) return { ...DEFAULT_NOTIFICATION_PREFERENCES };
 
   try {

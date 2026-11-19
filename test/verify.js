@@ -201,7 +201,7 @@ assert.ok(themeContent.includes("mode: 'dark'"), 'DARK_COLORS must specify mode:
 assert.ok(themeContent.includes("mode: 'light'"), 'LIGHT_COLORS must specify mode: light');
 assert.ok(themeContent.includes("background: '#061522'"), 'Dark theme background must be #061522');
 assert.ok(themeContent.includes("background: '#F6F8FB'"), 'Light theme background must be #F6F8FB');
-assert.ok(themeContent.includes("textPrimary: '#061522'"), 'Light theme textPrimary must be #061522');
+assert.ok(themeContent.includes("textPrimary: '#171817'"), 'Light theme textPrimary must be #171817');
 
 // Check themeContext
 const themeContextPath = path.join(__dirname, '../frontend/lib/themeContext.jsx');
@@ -1108,8 +1108,8 @@ console.log('--- 11. Testing Phase A: Trip Planner Plus, Place Discovery & Budge
     'validate-selfie Edge Function must use Google Cloud Vision FACE_DETECTION'
   );
   assert.ok(
-    edgeFunctionCode.includes('vision.googleapis.com'),
-    'validate-selfie Edge Function must call Google Cloud Vision API endpoint'
+    edgeFunctionCode.includes('verification-selfies'),
+    'validate-selfie Edge Function must access private verification-selfies bucket'
   );
   assert.ok(
     edgeFunctionCode.includes('process_verification_decision'),

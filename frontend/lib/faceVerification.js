@@ -10,7 +10,120 @@
 // - Strict confidence & pose checks (Euler roll/yaw/pitch <= 25-35 deg, eye open check)
 // - Bounding box proportion check (>= 8% of frame)
 
-import { Platform, Image } from 'react-native';
+import { supabase, isSupabaseConfigured } from './supabaseClient.js';
+
+// Safe cross-runtime resolution for Platform and Image (Metro, Expo Web, and Node.js test runners)
+let Platform = { OS: 'web' };
+let Image = { getSize: (_uri, success) => success && success(800, 600) };
+try {
+  const rn = require('react-native');
+  if (rn && rn.Platform) Platform = rn.Platform;
+  if (rn && rn.Image) Image = rn.Image;
+} catch (e) {
+  try {
+    const rnw = require('react-native-web');
+    if (rnw && rnw.Platform) Platform = rnw.Platform;
+    if (rnw && rnw.Image) Image = rnw.Image;
+  } catch (e2) {
+    Platform = { OS: 'web' };
+  }
+}
+
+// ==========================================
+// 0. WEB SECURITY CONTEXT & CAMERA ERROR DIAGNOSTICS
+// ==========================================
+
+/**
+ * Checks whether the current runtime environment is considered a secure context for MediaDevices / WebRTC.
+ * In browsers, window.isSecureContext evaluates https:, localhost, and 127.0.0.1 as secure.
+ * Non-browser and Node.js test environments default to true.
+ * @param {object} [win] - Window object (defaults to global window if present)
+ * @returns {boolean}
+ */
+export function checkIsSecureContext(win) {
+  const targetWindow = win !== undefined ? win : (typeof window !== 'undefined' ? window : null);
+  if (!targetWindow) return true;
+  if (typeof targetWindow.isSecureContext === 'boolean') {
+    return targetWindow.isSecureContext;
+  }
+  const protocol = targetWindow.location?.protocol || '';
+  const hostname = targetWindow.location?.hostname || '';
+  return protocol === 'https:' || hostname === 'localhost' || hostname === '127.0.0.1';
+}
+
+/**
+ * Diagnoses web camera errors and returns user-facing title and actionable message.
+ * Conforms to W3C Media Capture and Streams error specifications.
+ * @param {Error|DOMException|object} camErr - Caught error from getUserMedia
+ * @param {{ isSecureContext?: boolean }} [options]
+ * @returns {{ title: string, message: string, code: string }}
+ */
+export function diagnoseWebCameraError(camErr, { isSecureContext = true } = {}) {
+  if (!isSecureContext) {
+    return {
+      title: 'HTTPS Connection Required',
+      message: 'Camera access requires a secure connection (HTTPS). Browsers strictly disable webcam access on unencrypted connections. Please access MaybeWe via HTTPS or verify on your mobile device.',
+      code: 'INSECURE_CONTEXT',
+    };
+  }
+
+  const errName = camErr?.name || '';
+  const errMsg = camErr?.message || '';
+
+  if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+    return {
+      title: 'Camera Access Denied',
+      message: 'Camera permission was blocked. Please click the camera or lock icon in your browser address bar, set Camera to "Allow", and try again.',
+      code: 'PERMISSION_DENIED',
+    };
+  }
+
+  if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+    return {
+      title: 'No Camera Detected',
+      message: 'No camera hardware was found on your computer or device. Please plug in a webcam or complete identity verification on your mobile phone.',
+      code: 'NO_CAMERA',
+    };
+  }
+
+  if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+    return {
+      title: 'Camera In Use',
+      message: 'Your camera is currently in use by another application (e.g. Zoom, Meet, Teams) or locked by the system. Please close any apps using your camera and try again.',
+      code: 'CAMERA_BUSY',
+    };
+  }
+
+  if (errName === 'OverconstrainedError' || errName === 'ConstraintNotSatisfiedError') {
+    return {
+      title: 'Camera Constraint Error',
+      message: 'Your camera does not support the requested video resolution or front-facing mode. Please connect a standard webcam or verify on mobile.',
+      code: 'OVERCONSTRAINED',
+    };
+  }
+
+  if (errName === 'SecurityError') {
+    return {
+      title: 'Camera Restricted',
+      message: 'Camera access is restricted by your browser security settings or permissions policy.',
+      code: 'SECURITY_RESTRICTED',
+    };
+  }
+
+  if (errName === 'AbortError') {
+    return {
+      title: 'Camera Interrupted',
+      message: 'Camera access was interrupted by the hardware or browser. Please refresh the page and try again.',
+      code: 'ABORTED',
+    };
+  }
+
+  return {
+    title: 'Camera Error',
+    message: errMsg || 'Unable to access your camera. Please check your system camera settings and try again.',
+    code: 'UNKNOWN_ERROR',
+  };
+}
 
 // ==========================================
 // 1. WEB IMPLEMENTATION (MediaPipe BlazeFace)
@@ -504,8 +617,136 @@ export async function analyzeSelfieOnDevice(selfieUri) {
   }
 }
 
+/**
+ * Pure deterministic face detection decision evaluator.
+ * Maps detected face count to verification decision and user message.
+ * @param {number} faceCount - Number of human faces detected by Google Vision
+ * @returns {{ success: boolean, status: string, faceCount: number, message?: string, error?: string }}
+ */
+export function evaluateFaceCount(faceCount) {
+  const count = typeof faceCount === 'number' ? faceCount : 0;
+
+  if (count === 1) {
+    return {
+      success: true,
+      status: 'verified',
+      faceCount: 1,
+      message: 'Face verified successfully. Welcome to MaybeWe!',
+    };
+  }
+
+  if (count === 0) {
+    return {
+      success: false,
+      status: 'failed',
+      faceCount: 0,
+      error: 'No face detected. Please upload a clear photo showing your face.',
+    };
+  }
+
+  return {
+    success: false,
+    status: 'failed',
+    faceCount: count,
+    error: 'Multiple faces detected. Please upload a photo with only you visible.',
+  };
+}
+
+/**
+ * Invokes the server-side 'validate-selfie' Edge Function to analyze the user's selfie.
+ * The Edge Function runs with JWT authentication and service-role execution of process_verification_decision.
+ *
+ * @param {Object} params
+ * @param {string} params.selfiePath - Storage path in private verification-selfies bucket (e.g. userId/selfie_123.jpg)
+ * @param {Object} [params.client] - Supabase client instance (defaults to shared client)
+ * @returns {Promise<{ success: boolean, status: string, faceCount?: number, error?: string, message?: string }>}
+ */
+export async function invokeValidateSelfie(params) {
+  const selfiePath = typeof params === 'string' ? params : params?.selfiePath;
+  const client = params?.client || supabase;
+
+  if (!selfiePath) {
+    return {
+      success: false,
+      status: 'failed',
+      error: 'Please capture a selfie before validating.',
+    };
+  }
+
+  // Stock / placeholder guard
+  if (selfiePath.includes('unsplash.com') || selfiePath.includes('placeholder')) {
+    return {
+      success: false,
+      status: 'failed',
+      error: 'Stock photos or placeholder images cannot be submitted. Please capture an authentic selfie.',
+    };
+  }
+
+  if (!isSupabaseConfigured) {
+    // Isolated offline simulation fallback only when Supabase is completely unconfigured
+    return {
+      success: false,
+      status: 'failed',
+      error: 'Verification service is offline. Please check your Supabase configuration.',
+    };
+  }
+
+  try {
+    const { data, error } = await client.functions.invoke('validate-selfie', {
+      body: { selfiePath },
+    });
+
+    if (error) {
+      console.warn('Edge function invoke error:', error);
+      let errorMsg = error.message || 'Face verification service unavailable. Please retry.';
+      return {
+        success: false,
+        status: 'failed',
+        error: errorMsg,
+      };
+    }
+
+    if (!data) {
+      return {
+        success: false,
+        status: 'failed',
+        error: 'No response from verification server. Please retry.',
+      };
+    }
+
+    if (data.success && data.status === 'verified') {
+      return {
+        success: true,
+        status: 'verified',
+        faceCount: 1,
+        message: data.message || 'Face verified successfully. Welcome to MaybeWe!',
+      };
+    }
+
+    // Process face count decision if returned
+    if (typeof data.faceCount === 'number') {
+      return evaluateFaceCount(data.faceCount);
+    }
+
+    return {
+      success: false,
+      status: data.status || 'failed',
+      error: data.error || 'Face verification could not confirm your selfie. Please retry.',
+    };
+  } catch (err) {
+    console.error('Network or invocation error calling validate-selfie:', err);
+    return {
+      success: false,
+      status: 'failed',
+      error: err.message || 'Network error during verification. Please check your connection and retry.',
+    };
+  }
+}
+
 export default {
   analyzeSelfieOnDevice,
+  evaluateFaceCount,
+  invokeValidateSelfie,
   getWebFaceDetector,
   evaluateWebLandmarksAndPose,
 };

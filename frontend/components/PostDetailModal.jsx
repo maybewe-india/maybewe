@@ -37,6 +37,7 @@ export default function PostDetailModal({
   onOpenPlaceDetail = null,
   onOpenAddToTrip = null,
   onPostDeleted = null,
+  onFollowChange = null,
 }) {
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
@@ -111,11 +112,17 @@ export default function PostDetailModal({
     setFollowingLoading(true);
     try {
       if (isFollowing) {
-        await unfollowUser(followerId, followingId);
-        setIsFollowing(false);
+        const res = await unfollowUser(followerId, followingId);
+        if (res?.success) {
+          setIsFollowing(false);
+          onFollowChange && onFollowChange(followingId, false);
+        }
       } else {
-        await followUser(followerId, followingId, currentUser?.name || 'Traveler');
-        setIsFollowing(true);
+        const res = await followUser(followerId, followingId, currentUser?.name || 'Traveler');
+        if (res?.success) {
+          setIsFollowing(true);
+          onFollowChange && onFollowChange(followingId, true);
+        }
       }
     } catch (err) {
       console.warn('Error toggling follow:', err);

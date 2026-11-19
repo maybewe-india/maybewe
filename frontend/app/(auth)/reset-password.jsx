@@ -23,7 +23,8 @@ import { supabase, isSupabaseConfigured } from '../../lib/supabaseClient';
 export default function ResetPasswordScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { session, logout, setIsPasswordRecovery } = useAuth();
+  const { session, logout, setIsPasswordRecovery, authRecoveryError, updateUserPassword } = useAuth();
+  const isSubmittingRef = React.useRef(false);
 
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -35,6 +36,8 @@ export default function ResetPasswordScreen() {
   const [errorMessage, setErrorMessage] = useState('');
   const [urlError, setUrlError] = useState('');
   const [isSuccess, setIsSuccess] = useState(false);
+  const [sessionCleared, setSessionCleared] = useState(true);
+  const [cleanupWarning, setCleanupWarning] = useState('');
 
   useEffect(() => {
     if (Platform.OS === 'web' && typeof document !== 'undefined') {
@@ -46,6 +49,14 @@ export default function ResetPasswordScreen() {
     async function verifyRecoverySession() {
       try {
         setCheckingSession(true);
+
+        if (authRecoveryError) {
+          if (isMounted) {
+            setUrlError(authRecoveryError);
+            setCheckingSession(false);
+          }
+          return;
+        }
 
         // Check for error parameters in URL on Web (e.g. expired link)
         if (Platform.OS === 'web' && typeof window !== 'undefined') {
@@ -67,9 +78,7 @@ export default function ResetPasswordScreen() {
           if (parsedError) {
             if (isMounted) {
               setUrlError(
-                parsedError.includes('expired')
-                  ? 'This password reset link has expired. Please request a new one.'
-                  : parsedError
+                'This password reset link is invalid or has expired. Please request a new one.'
               );
               setCheckingSession(false);
             }
@@ -95,6 +104,11 @@ export default function ResetPasswordScreen() {
               }
             } catch (exchangeCatchErr) {
               console.warn('PKCE code exchange error:', exchangeCatchErr);
+              if (isMounted) {
+                setUrlError('This password reset link is invalid or has expired. Please request a new one.');
+                setCheckingSession(false);
+              }
+              return;
             }
           } else if (hash.includes('access_token') && isSupabaseConfigured) {
             try {
@@ -157,32 +171,63 @@ export default function ResetPasswordScreen() {
     };
   }, []);
 
+  const handleNewPasswordChange = (text) => {
+    setNewPassword(text);
+    if (
+      errorMessage === 'Passwords do not match. Please try again.' ||
+      errorMessage === 'Password must be at least 6 characters.'
+    ) {
+      setErrorMessage('');
+    }
+  };
+
+  const handleConfirmPasswordChange = (text) => {
+    setConfirmPassword(text);
+    if (errorMessage === 'Passwords do not match. Please try again.') {
+      setErrorMessage('');
+    }
+  };
+
   const handleUpdatePassword = async () => {
-    const trimmedPassword = newPassword.trim();
-    const trimmedConfirm = confirmPassword.trim();
+    if (isSubmittingRef.current || loading) return;
 
-    if (!trimmedPassword) {
-      setErrorMessage('Please enter your new password.');
+    if (!newPassword || newPassword.length < 6) {
+      setErrorMessage('Password must be at least 6 characters.');
       return;
     }
 
-    if (trimmedPassword.length < 6) {
-      setErrorMessage('Password must be at least 6 characters long.');
+    if (newPassword !== confirmPassword) {
+      setErrorMessage('Passwords do not match. Please try again.');
       return;
     }
 
-    if (trimmedPassword !== trimmedConfirm) {
-      setErrorMessage('Passwords do not match. Please verify and try again.');
-      return;
-    }
-
+    isSubmittingRef.current = true;
     setLoading(true);
     setErrorMessage('');
 
     try {
-      if (isSupabaseConfigured) {
+      if (typeof updateUserPassword === 'function') {
+        const res = await updateUserPassword(newPassword);
+        if (!res?.passwordUpdated && !res?.success) {
+          setErrorMessage(res?.error || 'Failed to update password. Please try again.');
+          return;
+        }
+
+        if (res?.sessionCleared === false) {
+          setSessionCleared(false);
+          setCleanupWarning(
+            res?.sessionCleanupError
+              ? `Your password was updated, but the local session could not be cleared (${res.sessionCleanupError}). Please close and reopen the app before signing in.`
+              : 'Your password was updated, but your recovery session could not be automatically cleared on this device. Please restart the app or sign out before signing in.'
+          );
+        } else {
+          setSessionCleared(true);
+          setCleanupWarning('');
+        }
+        setIsSuccess(true);
+      } else if (isSupabaseConfigured) {
         const { error } = await supabase.auth.updateUser({
-          password: trimmedPassword,
+          password: newPassword,
         });
 
         if (error) {
@@ -190,9 +235,36 @@ export default function ResetPasswordScreen() {
           return;
         }
 
+        let cleared = false;
+        let signOutErrorMsg = null;
+        try {
+          const { error: signOutErr } = await supabase.auth.signOut({ scope: 'local' });
+          if (signOutErr) {
+            signOutErrorMsg = signOutErr.message;
+          } else {
+            cleared = true;
+          }
+        } catch (signOutCatchErr) {
+          signOutErrorMsg = signOutCatchErr?.message;
+        }
+
+        setIsPasswordRecovery(false);
+        if (!cleared) {
+          setSessionCleared(false);
+          setCleanupWarning(
+            signOutErrorMsg
+              ? `Your password was updated, but the local session could not be cleared (${signOutErrorMsg}). Please close and reopen the app before signing in.`
+              : 'Your password was updated, but your recovery session could not be automatically cleared on this device. Please restart the app or sign out before signing in.'
+          );
+        } else {
+          setSessionCleared(true);
+          setCleanupWarning('');
+        }
         setIsSuccess(true);
       } else {
         // Demo mode fallback
+        setSessionCleared(true);
+        setCleanupWarning('');
         setIsSuccess(true);
       }
     } catch (err) {
@@ -200,14 +272,13 @@ export default function ResetPasswordScreen() {
       setErrorMessage(err.message || 'An unexpected error occurred while resetting password.');
     } finally {
       setLoading(false);
+      isSubmittingRef.current = false;
     }
   };
 
   const handleNavigateToLogin = async () => {
     try {
-      if (logout) {
-        await logout();
-      }
+      await supabase.auth.signOut({ scope: 'local' });
     } catch {}
     setIsPasswordRecovery(false);
     router.replace('/(auth)/login');
@@ -306,9 +377,9 @@ export default function ResetPasswordScreen() {
                   </LinearGradient>
                 </View>
 
-                <Text style={styles.errorCardTitle}>Recovery Session Expired</Text>
+                <Text style={styles.errorCardTitle}>Invalid or Expired Link</Text>
                 <Text style={styles.errorCardMessage}>
-                  No active password recovery session was detected. Please open the link directly from your reset email or request a new one.
+                  This password reset link is invalid or has expired. Please request a new one.
                 </Text>
 
                 <PrimaryButton
@@ -339,62 +410,27 @@ export default function ResetPasswordScreen() {
 
                 <View style={styles.glassFormCard}>
                   {/* New Password Field */}
-                  <View style={styles.inputWrapper}>
-                    <InputField
-                      label="New Password"
-                      placeholder="At least 6 characters"
-                      icon="lock-closed-outline"
-                      secureTextEntry={!showPassword}
-                      value={newPassword}
-                      onChangeText={(text) => {
-                        setNewPassword(text);
-                        if (errorMessage) setErrorMessage('');
-                      }}
-                      returnKeyType="next"
-                    />
-                    <TouchableOpacity
-                      onPress={() => setShowPassword(!showPassword)}
-                      style={styles.eyeToggle}
-                      accessibilityRole="button"
-                      accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
-                    >
-                      <Ionicons
-                        name={showPassword ? 'eye-off-outline' : 'eye-outline'}
-                        size={20}
-                        color="rgba(255, 255, 255, 0.60)"
-                      />
-                    </TouchableOpacity>
-                  </View>
+                  <InputField
+                    label="New Password"
+                    placeholder="At least 6 characters"
+                    icon="lock-closed-outline"
+                    secureTextEntry
+                    value={newPassword}
+                    onChangeText={handleNewPasswordChange}
+                    returnKeyType="next"
+                  />
 
                   {/* Confirm Password Field */}
-                  <View style={styles.inputWrapper}>
-                    <InputField
-                      label="Confirm Password"
-                      placeholder="Repeat your new password"
-                      icon="lock-closed-outline"
-                      secureTextEntry={!showConfirmPassword}
-                      value={confirmPassword}
-                      onChangeText={(text) => {
-                        setConfirmPassword(text);
-                        if (errorMessage) setErrorMessage('');
-                      }}
-                      returnKeyType="done"
-                      onSubmitEditing={handleUpdatePassword}
-                    />
-                    <TouchableOpacity
-                      onPress={() => setShowConfirmPassword(!showConfirmPassword)}
-                      style={styles.eyeToggle}
-                      accessibilityRole="button"
-                      accessibilityLabel={showConfirmPassword ? 'Hide password' : 'Show password'}
-                    >
-                      <Ionicons
-                        name={showConfirmPassword ? 'eye-off-outline' : 'eye-outline'}
-                        size={20}
-                        color="rgba(255, 255, 255, 0.60)"
-                      />
-                    </TouchableOpacity>
-                  </View>
-
+                  <InputField
+                    label="Confirm Password"
+                    placeholder="Repeat your new password"
+                    icon="lock-closed-outline"
+                    secureTextEntry
+                    value={confirmPassword}
+                    onChangeText={handleConfirmPasswordChange}
+                    returnKeyType="done"
+                    onSubmitEditing={handleUpdatePassword}
+                  />
                   {/* Error Box */}
                   {errorMessage ? (
                     <View style={styles.errorBox}>
@@ -434,20 +470,50 @@ export default function ResetPasswordScreen() {
               <View style={styles.glassFormCard}>
                 <View style={styles.successIconWrapper}>
                   <LinearGradient
-                    colors={['rgba(52, 211, 153, 0.25)', 'rgba(16, 185, 129, 0.10)']}
-                    style={styles.successIconBadge}
+                    colors={
+                      sessionCleared
+                        ? ['rgba(52, 211, 153, 0.25)', 'rgba(16, 185, 129, 0.10)']
+                        : ['rgba(245, 158, 11, 0.25)', 'rgba(217, 119, 6, 0.10)']
+                    }
+                    style={[
+                      styles.successIconBadge,
+                      !sessionCleared && {
+                        borderColor: 'rgba(217, 119, 6, 0.35)',
+                        backgroundColor: 'rgba(217, 119, 6, 0.10)',
+                      },
+                    ]}
                   >
-                    <Ionicons name="checkmark-circle-outline" size={38} color="#34D399" />
+                    <Ionicons
+                      name={sessionCleared ? 'checkmark-circle-outline' : 'warning-outline'}
+                      size={38}
+                      color={sessionCleared ? '#34D399' : '#D97706'}
+                    />
                   </LinearGradient>
                 </View>
 
-                <Text style={styles.successTitle}>Password Reset Successfully!</Text>
+                <Text style={styles.successTitle}>
+                  {sessionCleared ? 'Password Reset Successfully!' : 'Password Updated'}
+                </Text>
                 <Text style={styles.successMessage}>
-                  Your password has been updated. You can now sign in to your MaybeWe account using your new password.
+                  {sessionCleared
+                    ? 'Your password has been updated. You can now sign in to your MaybeWe account using your new password.'
+                    : 'Your password was successfully updated, but your temporary recovery session could not be automatically cleared on this device.'}
                 </Text>
 
+                {!sessionCleared && cleanupWarning ? (
+                  <View style={styles.cleanupWarningBox}>
+                    <Ionicons
+                      name="information-circle-outline"
+                      size={18}
+                      color="#D97706"
+                      style={{ marginRight: 8, marginTop: 1 }}
+                    />
+                    <Text style={styles.cleanupWarningText}>{cleanupWarning}</Text>
+                  </View>
+                ) : null}
+
                 <PrimaryButton
-                  title="Sign In to MaybeWe"
+                  title={sessionCleared ? 'Sign In to MaybeWe' : 'Proceed to Sign In'}
                   onPress={handleNavigateToLogin}
                   size="lg"
                   style={styles.actionCTA}
@@ -679,5 +745,24 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     lineHeight: 22,
     marginBottom: 24,
+  },
+  cleanupWarningBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: 'rgba(245, 158, 11, 0.12)',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.28)',
+    marginBottom: 20,
+    marginTop: 4,
+  },
+  cleanupWarningText: {
+    fontFamily: FONTS.medium,
+    fontSize: 13,
+    color: '#B45309',
+    flex: 1,
+    lineHeight: 18,
   },
 });

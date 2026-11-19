@@ -29,6 +29,7 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const isNavigatingRef = React.useRef(false);
 
   const handleSignIn = async () => {
     const trimmedEmail = email.trim();
@@ -84,7 +85,12 @@ export default function LoginScreen() {
   };
 
   const handleForgotPassword = () => {
+    if (isNavigatingRef.current) return;
+    isNavigatingRef.current = true;
     router.push('/(auth)/forgot-password');
+    setTimeout(() => {
+      isNavigatingRef.current = false;
+    }, 1000);
   };
 
   const handleSocialNotice = (provider) => {
@@ -186,7 +192,7 @@ export default function LoginScreen() {
               accessibilityRole="button"
               accessibilityLabel="Forgot password"
             >
-              <Text style={styles.forgotText}>Forgot password?</Text>
+              <Text style={styles.forgotText}>Forgot Password?</Text>
             </TouchableOpacity>
 
             {errorMessage ? (
@@ -339,9 +345,12 @@ const styles = StyleSheet.create({
   },
   forgotRow: {
     alignSelf: 'flex-end',
-    minHeight: 40,
+    minHeight: 44,
+    minWidth: 44,
+    paddingVertical: 10,
+    paddingHorizontal: 6,
     justifyContent: 'center',
-    marginBottom: 12,
+    marginBottom: 8,
     marginTop: -4,
   },
   forgotText: {

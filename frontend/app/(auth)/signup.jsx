@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import {
   View,
   Text,
@@ -9,6 +9,7 @@ import {
   Platform,
   Image,
   Animated,
+  Modal,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
@@ -41,6 +42,43 @@ const GENDERS = ['Female', 'Male', 'Non-binary', 'Prefer not to say'];
 // Indian languages — sourced from lib/indiaData.js
 const POPULAR_LANGUAGES = INDIAN_LANGUAGES;
 
+const NAME_REGEX = /^[\p{L}\s'-]+$/u;
+const EMAIL_REGEX = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$/;
+
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+const MONTH_NAMES_SHORT = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+
+function getDaysInMonth(year, month) {
+  return new Date(year, month, 0).getDate();
+}
+
+function calculateAge(birthYear, birthMonth, birthDay, referenceDate = new Date()) {
+  const currentYear = referenceDate.getFullYear();
+  const currentMonth = referenceDate.getMonth() + 1;
+  const currentDay = referenceDate.getDate();
+
+  let age = currentYear - birthYear;
+  if (currentMonth < birthMonth || (currentMonth === birthMonth && currentDay < birthDay)) {
+    age--;
+  }
+  return age;
+}
+
+function formatDobDisplay(year, month, day) {
+  if (!year || !month || !day) return '';
+  const mName = MONTH_NAMES_SHORT[month - 1] || '';
+  return `${day} ${mName} ${year}`;
+}
+
 const SAMPLE_AVATARS = [
   'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80',
   'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500&auto=format&fit=crop&q=80',
@@ -57,7 +95,125 @@ export default function SignupScreen() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [age, setAge] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+
+  const today = useMemo(() => new Date(), []);
+  const currentYear = today.getFullYear();
+  const defaultYear = currentYear - 22;
+  const defaultMonth = today.getMonth() + 1;
+  const defaultDay = Math.min(today.getDate(), 28);
+
+  const [dobString, setDobString] = useState('');
+  const [calculatedAge, setCalculatedAge] = useState(null);
+  const [dobYear, setDobYear] = useState(null);
+  const [dobMonth, setDobMonth] = useState(null);
+  const [dobDay, setDobDay] = useState(null);
+  const [showDobModal, setShowDobModal] = useState(false);
+
+  // Calendar navigation state
+  const [viewYear, setViewYear] = useState(defaultYear);
+  const [viewMonth, setViewMonth] = useState(defaultMonth - 1); // 0 to 11
+  const [pickerMode, setPickerMode] = useState('calendar'); // 'calendar' | 'yearMonthPicker'
+
+  // Selected date inside modal (temp)
+  const [tempYear, setTempYear] = useState(defaultYear);
+  const [tempMonth, setTempMonth] = useState(defaultMonth);
+  const [tempDay, setTempDay] = useState(defaultDay);
+
+  const availableYears = useMemo(() => {
+    const years = [];
+    for (let y = currentYear; y >= currentYear - 100; y--) {
+      years.push(y);
+    }
+    return years;
+  }, [currentYear]);
+
+  const daysInMonth = useMemo(() => {
+    return new Date(viewYear, viewMonth + 1, 0).getDate();
+  }, [viewYear, viewMonth]);
+
+  const firstDayIndex = useMemo(() => {
+    return new Date(viewYear, viewMonth, 1).getDay();
+  }, [viewYear, viewMonth]);
+
+  const tempAge = useMemo(() => {
+    return calculateAge(tempYear, tempMonth, tempDay, today);
+  }, [tempYear, tempMonth, tempDay, today]);
+
+  const handlePrevMonth = () => {
+    if (viewMonth === 0) {
+      setViewMonth(11);
+      setViewYear((y) => y - 1);
+    } else {
+      setViewMonth((m) => m - 1);
+    }
+  };
+
+  const handleNextMonth = () => {
+    if (viewMonth === 11) {
+      if (viewYear + 1 <= currentYear) {
+        setViewMonth(0);
+        setViewYear((y) => y + 1);
+      }
+    } else {
+      if (viewYear < currentYear || viewMonth + 1 <= today.getMonth()) {
+        setViewMonth((m) => m + 1);
+      }
+    }
+  };
+
+  const isNextMonthDisabled =
+    viewYear >= currentYear && viewMonth >= today.getMonth();
+
+  const isPrevMonthDisabled =
+    viewYear <= currentYear - 100 && viewMonth === 0;
+
+  const handleSelectCalendarDay = (dayNum) => {
+    setTempYear(viewYear);
+    setTempMonth(viewMonth + 1);
+    setTempDay(dayNum);
+  };
+
+  const handleOpenDobModal = () => {
+    if (dobYear && dobMonth && dobDay) {
+      setViewYear(dobYear);
+      setViewMonth(dobMonth - 1);
+      setTempYear(dobYear);
+      setTempMonth(dobMonth);
+      setTempDay(dobDay);
+    } else {
+      setViewYear(defaultYear);
+      setViewMonth(defaultMonth - 1);
+      setTempYear(defaultYear);
+      setTempMonth(defaultMonth);
+      setTempDay(defaultDay);
+    }
+    setPickerMode('calendar');
+    setShowDobModal(true);
+    if (errorMsg === 'You must be 18 or older to join MaybeWe.' || errorMsg === 'Please select your date of birth.') {
+      setErrorMsg('');
+    }
+  };
+
+  const handleConfirmDob = () => {
+    const formatted = `${tempYear}-${String(tempMonth).padStart(2, '0')}-${String(tempDay).padStart(2, '0')}`;
+    const age = calculateAge(tempYear, tempMonth, tempDay, today);
+    setDobYear(tempYear);
+    setDobMonth(tempMonth);
+    setDobDay(tempDay);
+    setDobString(formatted);
+    setCalculatedAge(age);
+    setShowDobModal(false);
+
+    if (age < 18) {
+      setErrorMsg('You must be 18 or older to join MaybeWe.');
+    } else {
+      if (errorMsg === 'You must be 18 or older to join MaybeWe.' || errorMsg === 'Please select your date of birth.') {
+        setErrorMsg('');
+      }
+    }
+  };
+
   const [gender, setGender] = useState('Female');
   const [bio, setBio] = useState('');
   const [selectedStyles, setSelectedStyles] = useState(['Culture', 'Food']);
@@ -65,6 +221,34 @@ export default function SignupScreen() {
   const [avatarUri, setAvatarUri] = useState(SAMPLE_AVATARS[0]);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  const handleNameChange = (text) => {
+    setName(text);
+    if (errorMsg === 'Please enter a valid full name.') {
+      setErrorMsg('');
+    }
+  };
+
+  const handleEmailChange = (text) => {
+    setEmail(text);
+    if (errorMsg === 'Please enter a valid email address.') {
+      setErrorMsg('');
+    }
+  };
+
+  const handlePasswordChange = (text) => {
+    setPassword(text);
+    if (errorMsg === 'Passwords do not match. Please try again.' || errorMsg === 'Password must be at least 6 characters.') {
+      setErrorMsg('');
+    }
+  };
+
+  const handleConfirmPasswordChange = (text) => {
+    setConfirmPassword(text);
+    if (errorMsg === 'Passwords do not match. Please try again.') {
+      setErrorMsg('');
+    }
+  };
 
   const progressAnim = useRef(new Animated.Value(0.2)).current;
 
@@ -122,11 +306,14 @@ export default function SignupScreen() {
 
     // Step 1 validation
     if (step === 1) {
-      if (!name.trim()) {
-        setErrorMsg('Please enter your full name.');
+      const trimmedName = name.trim();
+      const letterCount = (trimmedName.match(/\p{L}/gu) || []).length;
+      if (!trimmedName || letterCount < 2 || !NAME_REGEX.test(trimmedName)) {
+        setErrorMsg('Please enter a valid full name.');
         return;
       }
-      if (!email.trim() || !email.includes('@')) {
+      const trimmedEmail = email.trim();
+      if (!trimmedEmail || !EMAIL_REGEX.test(trimmedEmail)) {
         setErrorMsg('Please enter a valid email address.');
         return;
       }
@@ -134,8 +321,15 @@ export default function SignupScreen() {
         setErrorMsg('Password must be at least 6 characters.');
         return;
       }
-      const ageNum = parseInt(age, 10);
-      if (isNaN(ageNum) || ageNum < 18) {
+      if (password !== confirmPassword) {
+        setErrorMsg('Passwords do not match. Please try again.');
+        return;
+      }
+      if (!dobString || calculatedAge === null) {
+        setErrorMsg('Please select your date of birth.');
+        return;
+      }
+      if (calculatedAge < 18) {
         setErrorMsg('You must be 18 or older to join MaybeWe.');
         return;
       }
@@ -176,24 +370,34 @@ export default function SignupScreen() {
   };
 
   const handleBack = () => {
+    if (showDobModal) {
+      setShowDobModal(false);
+      return;
+    }
     if (step > 1) {
       const prev = step - 1;
       setStep(prev);
       updateProgress(prev);
     } else {
-      router.back();
+      if (typeof router.canGoBack === 'function' && router.canGoBack()) {
+        router.back();
+      } else {
+        router.replace('/(auth)/welcome');
+      }
     }
   };
 
   const handleSubmit = async () => {
     setLoading(true);
     setErrorMsg('');
-    console.log('[Signup] Submitting registration for:', email.trim());
+    const normalizedEmail = email.trim().toLowerCase();
+    console.log('[Signup] Submitting registration for:', normalizedEmail);
     const res = await signup({
       name: name.trim(),
-      email: email.trim(),
+      email: normalizedEmail,
       password,
-      age: parseInt(age, 10),
+      age: calculatedAge,
+      dob: dobString,
       gender,
       bio: bio.trim(),
       travel_styles: selectedStyles,
@@ -267,7 +471,7 @@ export default function SignupScreen() {
               placeholder="e.g. Maya Lin"
               icon="person-outline"
               value={name}
-              onChangeText={setName}
+              onChangeText={handleNameChange}
             />
 
             <InputField
@@ -277,7 +481,7 @@ export default function SignupScreen() {
               keyboardType="email-address"
               autoCapitalize="none"
               value={email}
-              onChangeText={setEmail}
+              onChangeText={handleEmailChange}
             />
 
             <InputField
@@ -286,19 +490,314 @@ export default function SignupScreen() {
               icon="lock-closed-outline"
               secureTextEntry
               value={password}
-              onChangeText={setPassword}
+              onChangeText={handlePasswordChange}
             />
 
             <InputField
-              label="Age (18+)"
-              placeholder="e.g. 26"
-              icon="calendar-outline"
-              keyboardType="numeric"
-              maxLength={3}
-              value={age}
-              onChangeText={setAge}
-              helperText="Safety requirement: MaybeWe matchmaking is exclusively 18+."
+              label="Confirm Password"
+              placeholder="Re-enter your password"
+              icon="lock-closed-outline"
+              secureTextEntry
+              value={confirmPassword}
+              onChangeText={handleConfirmPasswordChange}
             />
+
+            {/* Date of Birth Selector (18+) */}
+            <View style={styles.dobContainer}>
+              <Text style={styles.fieldLabel}>Date of Birth (18+)</Text>
+              <TouchableOpacity
+                onPress={handleOpenDobModal}
+                style={[
+                  styles.dobSelectorButton,
+                  showDobModal && styles.dobSelectorButtonActive,
+                  (errorMsg.includes('18') || errorMsg.includes('date of birth')) && styles.dobSelectorButtonError,
+                ]}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel="Select Date of Birth"
+              >
+                <View style={styles.dobButtonLeft}>
+                  <Ionicons
+                    name="calendar-outline"
+                    size={18}
+                    color={showDobModal ? COLORS.primary : COLORS.textMuted}
+                    style={styles.dobLeftIcon}
+                  />
+                  <View style={styles.dobTextColumn}>
+                    <Text style={dobString ? styles.dobValueText : styles.dobPlaceholderText}>
+                      {dobString ? formatDobDisplay(dobYear, dobMonth, dobDay) : 'Select date of birth'}
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.dobChevronWrap}>
+                  <Ionicons name="chevron-forward" size={16} color={COLORS.textMuted} />
+                </View>
+              </TouchableOpacity>
+
+              {/* Refined Eligibility Status Row */}
+              {calculatedAge !== null ? (
+                <View style={styles.dobStatusRow}>
+                  {calculatedAge >= 18 ? (
+                    <View style={styles.dobStatusPillSuccess}>
+                      <Ionicons name="checkmark-circle" size={13} color="#059669" style={{ marginRight: 5 }} />
+                      <Text style={styles.dobStatusTextSuccess}>
+                        Age: {calculatedAge} • Verified 18+ for MaybeWe
+                      </Text>
+                    </View>
+                  ) : (
+                    <View style={styles.dobStatusPillError}>
+                      <Ionicons name="alert-circle" size={13} color="#DC2626" style={{ marginRight: 5 }} />
+                      <Text style={styles.dobStatusTextError}>
+                        Age: {calculatedAge} • You must be 18 or older to join MaybeWe
+                      </Text>
+                    </View>
+                  )}
+                </View>
+              ) : (
+                <Text style={styles.dobHelperText}>
+                  Safety requirement: MaybeWe matchmaking is exclusively 18+. Your birthdate is kept private.
+                </Text>
+              )}
+            </View>
+
+            {/* Premium Calendar Date of Birth Picker Modal */}
+            <Modal
+              visible={showDobModal}
+              transparent
+              animationType="fade"
+              onRequestClose={() => setShowDobModal(false)}
+            >
+              <View style={styles.dobModalBackdrop}>
+                <View style={styles.dobModalCard}>
+                  {/* Top Header Row */}
+                  <View style={styles.dobModalHeader}>
+                    <View>
+                      <Text style={styles.dobModalTitle}>Date of Birth</Text>
+                      <Text style={styles.dobModalSubtitle}>Must be 18 or older to join</Text>
+                    </View>
+                    <TouchableOpacity
+                      onPress={() => setShowDobModal(false)}
+                      style={styles.dobCloseBtn}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      accessibilityLabel="Close"
+                    >
+                      <Ionicons name="close" size={20} color="#171817" />
+                    </TouchableOpacity>
+                  </View>
+
+                  {/* Month & Year Navigation Bar */}
+                  <View style={styles.calendarNavBar}>
+                    <TouchableOpacity
+                      onPress={handlePrevMonth}
+                      disabled={isPrevMonthDisabled}
+                      style={[styles.calendarNavBtn, isPrevMonthDisabled && styles.calendarNavBtnDisabled]}
+                      activeOpacity={0.7}
+                    >
+                      <Ionicons name="chevron-back" size={18} color="#171817" />
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      onPress={() => setPickerMode((m) => (m === 'calendar' ? 'yearMonthPicker' : 'calendar'))}
+                      style={[
+                        styles.calendarMonthYearBtn,
+                        pickerMode === 'yearMonthPicker' && styles.calendarMonthYearBtnActive,
+                      ]}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={styles.calendarMonthYearText}>
+                        {MONTH_NAMES[viewMonth]} {viewYear}
+                      </Text>
+                      <Ionicons
+                        name={pickerMode === 'yearMonthPicker' ? 'chevron-up' : 'chevron-down'}
+                        size={14}
+                        color="#171817"
+                        style={{ marginLeft: 5 }}
+                      />
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      onPress={handleNextMonth}
+                      disabled={isNextMonthDisabled}
+                      style={[styles.calendarNavBtn, isNextMonthDisabled && styles.calendarNavBtnDisabled]}
+                      activeOpacity={0.7}
+                    >
+                      <Ionicons name="chevron-forward" size={18} color="#171817" />
+                    </TouchableOpacity>
+                  </View>
+
+                  {/* Body: Calendar Grid or Quick Year/Month Selector */}
+                  {pickerMode === 'yearMonthPicker' ? (
+                    <View style={styles.quickPickerBody}>
+                      <View style={styles.quickPickerSection}>
+                        <View style={styles.quickPickerSectionHeader}>
+                          <Text style={styles.quickPickerHeading}>SELECT YEAR</Text>
+                          <Text style={styles.quickPickerSubheading}>{viewYear}</Text>
+                        </View>
+                        <ScrollView
+                          style={styles.yearScrollContainer}
+                          contentContainerStyle={styles.yearGridContent}
+                          showsVerticalScrollIndicator={true}
+                          nestedScrollEnabled={true}
+                          keyboardShouldPersistTaps="handled"
+                        >
+                          {availableYears.map((yr) => (
+                            <TouchableOpacity
+                              key={yr}
+                              onPress={() => setViewYear(yr)}
+                              style={[
+                                styles.quickYearChip,
+                                viewYear === yr && styles.quickYearChipActive,
+                              ]}
+                              activeOpacity={0.7}
+                            >
+                              <Text
+                                style={[
+                                  styles.quickYearText,
+                                  viewYear === yr && styles.quickYearTextActive,
+                                ]}
+                              >
+                                {yr}
+                              </Text>
+                            </TouchableOpacity>
+                          ))}
+                        </ScrollView>
+                      </View>
+
+                      <View style={[styles.quickPickerSection, { marginTop: 14 }]}>
+                        <View style={styles.quickPickerSectionHeader}>
+                          <Text style={styles.quickPickerHeading}>SELECT MONTH</Text>
+                          <Text style={styles.quickPickerSubheading}>{MONTH_NAMES_SHORT[viewMonth]}</Text>
+                        </View>
+                        <View style={styles.quickMonthGrid}>
+                          {MONTH_NAMES_SHORT.map((mStr, idx) => (
+                            <TouchableOpacity
+                              key={mStr}
+                              onPress={() => {
+                                setViewMonth(idx);
+                                setPickerMode('calendar');
+                              }}
+                              style={[
+                                styles.quickMonthCell,
+                                viewMonth === idx && styles.quickMonthCellActive,
+                              ]}
+                              activeOpacity={0.7}
+                            >
+                              <Text
+                                style={[
+                                  styles.quickMonthText,
+                                  viewMonth === idx && styles.quickMonthTextActive,
+                                ]}
+                              >
+                                {mStr}
+                              </Text>
+                            </TouchableOpacity>
+                          ))}
+                        </View>
+                      </View>
+                    </View>
+                  ) : (
+                    <View style={styles.calendarGridContainer}>
+                      {/* Weekday headers */}
+                      <View style={styles.weekdaysRow}>
+                        {WEEKDAYS.map((wd, i) => (
+                          <View key={i} style={styles.weekdayHeaderCell}>
+                            <Text style={styles.weekdayHeaderText}>{wd}</Text>
+                          </View>
+                        ))}
+                      </View>
+
+                      {/* Days Grid */}
+                      <View style={styles.daysMatrix}>
+                        {/* Leading empty filler cells */}
+                        {Array.from({ length: firstDayIndex }).map((_, i) => (
+                          <View key={'filler-' + i} style={styles.emptyDayCell} />
+                        ))}
+
+                        {/* Actual day cells */}
+                        {Array.from({ length: daysInMonth }).map((_, i) => {
+                          const dayNum = i + 1;
+                          const isSelected =
+                            tempYear === viewYear &&
+                            tempMonth === (viewMonth + 1) &&
+                            tempDay === dayNum;
+                          const isFuture =
+                            viewYear > currentYear ||
+                            (viewYear === currentYear && (viewMonth + 1) > (today.getMonth() + 1)) ||
+                            (viewYear === currentYear && (viewMonth + 1) === (today.getMonth() + 1) && dayNum > today.getDate());
+
+                          return (
+                            <TouchableOpacity
+                              key={'day-' + dayNum}
+                              onPress={() => handleSelectCalendarDay(dayNum)}
+                              disabled={isFuture}
+                              style={styles.dayCellTouchable}
+                              activeOpacity={0.7}
+                            >
+                              <View
+                                style={[
+                                  styles.dayCellCircle,
+                                  isSelected && styles.dayCellCircleSelected,
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.dayCellText,
+                                    isFuture && styles.dayCellTextDisabled,
+                                    isSelected && styles.dayCellTextSelected,
+                                  ]}
+                                >
+                                  {dayNum}
+                                </Text>
+                              </View>
+                            </TouchableOpacity>
+                          );
+                        })}
+
+                        {/* Trailing empty filler cells to complete the 7-column grid */}
+                        {Array.from({ length: (7 - ((firstDayIndex + daysInMonth) % 7)) % 7 }).map((_, i) => (
+                          <View key={'trailing-' + i} style={styles.emptyDayCell} />
+                        ))}
+                      </View>
+                    </View>
+                  )}
+
+                                    {/* Selected Date Summary & Action Footer */}
+                  <View style={styles.dobModalFooter}>
+                    <View style={styles.dobFooterInfo}>
+                      <Text style={styles.dobFooterDateLabel}>
+                        {tempYear && tempMonth && tempDay
+                          ? formatDobDisplay(tempYear, tempMonth, tempDay)
+                          : 'Tap a day'}
+                      </Text>
+                      {tempYear && tempMonth && tempDay ? (
+                        <View style={[styles.dobFooterAgePill, tempAge < 18 ? styles.dobFooterAgePillUnderage : styles.dobFooterAgePillValid]}>
+                          <Text style={[styles.dobFooterAgeText, tempAge < 18 ? styles.dobFooterAgeTextUnderage : styles.dobFooterAgeTextValid]}>
+                            {tempAge >= 18 ? ('Age: ' + tempAge + ' • Eligible') : ('Age: ' + tempAge + ' • Under 18')}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+
+                    <View style={styles.dobFooterActions}>
+                      <TouchableOpacity
+                        onPress={() => setShowDobModal(false)}
+                        style={styles.dobFooterCancelBtn}
+                      >
+                        <Text style={styles.dobFooterCancelText}>Cancel</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        onPress={handleConfirmDob}
+                        style={styles.dobFooterConfirmBtn}
+                        activeOpacity={0.85}
+                      >
+                        <Text style={styles.dobFooterConfirmText}>Confirm</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                </View>
+              </View>
+            </Modal>
           </View>
         )}
 
@@ -533,12 +1032,12 @@ const styles = StyleSheet.create({
     marginBottom: 26,
   },
   fieldLabel: {
-    fontFamily: FONTS.bold,
+    fontFamily: FONTS.semiBold,
     fontSize: 13,
-    fontWeight: '700',
-    color: '#171716',
-    marginBottom: 10,
-    letterSpacing: 0.1,
+    fontWeight: '600',
+    color: COLORS.textSecondary,
+    marginBottom: 7,
+    letterSpacing: 0.2,
   },
   chipRow: {
     flexDirection: 'row',
@@ -567,16 +1066,16 @@ const styles = StyleSheet.create({
   uploadBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F1F5F9',
+    backgroundColor: COLORS.inputBg,
     borderWidth: 1,
-    borderColor: '#CBD5E1',
+    borderColor: COLORS.inputBorder,
     paddingVertical: 12,
     paddingHorizontal: 22,
     borderRadius: RADII.full,
   },
   uploadBtnText: {
     fontFamily: FONTS.bold,
-    color: '#0F172A',
+    color: COLORS.textPrimary,
     fontSize: 14,
     fontWeight: '700',
   },
@@ -626,5 +1125,425 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     flex: 1,
+  },
+  dobContainer: {
+    marginBottom: 14,
+  },
+  dobSelectorButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: COLORS.inputBg,
+    borderWidth: 1,
+    borderColor: COLORS.inputBorder,
+    borderRadius: RADII.lg,
+    minHeight: 52,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+  },
+  dobSelectorButtonActive: {
+    borderColor: COLORS.primary,
+    borderWidth: 1.5,
+  },
+  dobSelectorButtonError: {
+    borderColor: COLORS.danger,
+  },
+  dobButtonLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+  },
+  dobLeftIcon: {
+    marginRight: 10,
+  },
+  dobTextColumn: {
+    flex: 1,
+  },
+  dobValueText: {
+    fontFamily: FONTS.regular,
+    fontSize: 15,
+    color: COLORS.textPrimary,
+  },
+  dobPlaceholderText: {
+    fontFamily: FONTS.regular,
+    fontSize: 15,
+    color: COLORS.textMuted,
+  },
+  dobChevronWrap: {
+    marginLeft: 10,
+  },
+  dobStatusRow: {
+    marginTop: 7,
+    marginLeft: 2,
+  },
+  dobStatusPillSuccess: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    backgroundColor: 'rgba(5, 150, 105, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(5, 150, 105, 0.22)',
+    paddingVertical: 3,
+    paddingHorizontal: 8,
+    borderRadius: RADII.full,
+  },
+  dobStatusTextSuccess: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#059669',
+  },
+  dobStatusPillError: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    backgroundColor: 'rgba(220, 38, 38, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(220, 38, 38, 0.22)',
+    paddingVertical: 3,
+    paddingHorizontal: 8,
+    borderRadius: RADII.full,
+  },
+  dobStatusTextError: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#DC2626',
+  },
+  dobHelperText: {
+    fontFamily: FONTS.regular,
+    fontSize: 12,
+    color: '#8A8984',
+    marginTop: 6,
+    marginLeft: 4,
+    lineHeight: 17,
+  },
+  // Calendar Modal Styles
+  dobModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(23, 24, 23, 0.45)', // Warm charcoal overlay matching MaybeWe theme
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+    ...Platform.select({
+      web: {
+        backdropFilter: 'blur(6px)',
+      },
+      default: {},
+    }),
+  },
+  dobModalCard: {
+    width: '100%',
+    maxWidth: 350,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#EDE5DA',
+    overflow: 'hidden',
+    ...SHADOWS.card,
+  },
+  dobModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingTop: 16,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F5EEE5',
+  },
+  dobModalTitle: {
+    fontFamily: FONTS.bold,
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#171817',
+    letterSpacing: -0.2,
+  },
+  dobModalSubtitle: {
+    fontFamily: FONTS.regular,
+    fontSize: 12,
+    color: '#77766F',
+    marginTop: 2,
+  },
+  dobCloseBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#FBF8F3',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#EDE5DA',
+  },
+  calendarNavBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F5EEE5',
+  },
+  calendarNavBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#FBF8F3',
+    borderWidth: 1,
+    borderColor: '#EDE5DA',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  calendarNavBtnDisabled: {
+    opacity: 0.25,
+  },
+  calendarMonthYearBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FBF8F3',
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+    borderRadius: RADII.full,
+    borderWidth: 1,
+    borderColor: '#EDE5DA',
+  },
+  calendarMonthYearBtnActive: {
+    backgroundColor: '#E7D3B5',
+    borderColor: '#D9C8B2',
+  },
+  calendarMonthYearText: {
+    fontFamily: FONTS.bold,
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#171817',
+  },
+  quickPickerBody: {
+    padding: 16,
+  },
+  quickPickerSection: {
+    width: '100%',
+  },
+  quickPickerSectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  quickPickerHeading: {
+    fontFamily: FONTS.bold,
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#8A8984',
+    letterSpacing: 0.8,
+  },
+  quickPickerSubheading: {
+    fontFamily: FONTS.bold,
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#171817',
+  },
+  yearScrollContainer: {
+    height: 140,
+    width: '100%',
+    ...Platform.select({
+      web: {
+        overflowY: 'auto',
+      },
+      default: {},
+    }),
+  },
+  yearGridContent: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    paddingRight: 4,
+    paddingBottom: 4,
+  },
+  quickYearChip: {
+    width: '23.5%',
+    paddingVertical: 7,
+    borderRadius: RADII.sm,
+    borderWidth: 1,
+    borderColor: '#EDE5DA',
+    backgroundColor: '#FBF8F3',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickYearChipActive: {
+    backgroundColor: '#171817',
+    borderColor: '#171817',
+  },
+  quickYearText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#171817',
+  },
+  quickYearTextActive: {
+    fontFamily: FONTS.bold,
+    color: '#FFFFFF',
+  },
+  quickMonthGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  quickMonthCell: {
+    width: '23.5%',
+    paddingVertical: 8,
+    borderRadius: RADII.sm,
+    borderWidth: 1,
+    borderColor: '#EDE5DA',
+    backgroundColor: '#FBF8F3',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickMonthCellActive: {
+    backgroundColor: '#171817',
+    borderColor: '#171817',
+  },
+  quickMonthText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#171817',
+  },
+  quickMonthTextActive: {
+    fontFamily: FONTS.bold,
+    color: '#FFFFFF',
+  },
+  calendarGridContainer: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  weekdaysRow: {
+    flexDirection: 'row',
+    width: '100%',
+    marginBottom: 6,
+  },
+  weekdayHeaderCell: {
+    width: '14.2857%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  weekdayHeaderText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 11,
+    color: '#8A8984',
+    textAlign: 'center',
+  },
+  daysMatrix: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    width: '100%',
+    justifyContent: 'flex-start',
+  },
+  emptyDayCell: {
+    width: '14.2857%',
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dayCellTouchable: {
+    width: '14.2857%',
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginVertical: 1,
+  },
+  dayCellCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dayCellCircleSelected: {
+    backgroundColor: '#171817',
+  },
+  dayCellText: {
+    fontFamily: FONTS.medium,
+    fontSize: 13,
+    fontWeight: '500',
+    color: '#171817',
+  },
+  dayCellTextDisabled: {
+    color: '#D7D2C8',
+    opacity: 0.35,
+  },
+  dayCellTextSelected: {
+    fontFamily: FONTS.bold,
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  dobModalFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#F5EEE5',
+    backgroundColor: '#FBF8F3',
+  },
+  dobFooterInfo: {
+    flex: 1,
+    marginRight: 8,
+  },
+  dobFooterDateLabel: {
+    fontFamily: FONTS.bold,
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#171817',
+  },
+  dobFooterAgePill: {
+    alignSelf: 'flex-start',
+    marginTop: 2,
+    paddingVertical: 1,
+    paddingHorizontal: 6,
+    borderRadius: RADII.xs,
+  },
+  dobFooterAgePillValid: {
+    backgroundColor: 'rgba(5, 150, 105, 0.10)',
+  },
+  dobFooterAgePillUnderage: {
+    backgroundColor: 'rgba(220, 38, 38, 0.10)',
+  },
+  dobFooterAgeText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  dobFooterAgeTextValid: {
+    color: '#059669',
+  },
+  dobFooterAgeTextUnderage: {
+    color: '#DC2626',
+  },
+  dobFooterActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  dobFooterCancelBtn: {
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+  },
+  dobFooterCancelText: {
+    fontFamily: FONTS.medium,
+    fontSize: 13,
+    color: '#77766F',
+  },
+  dobFooterConfirmBtn: {
+    backgroundColor: '#171817',
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+    borderRadius: RADII.full,
+  },
+  dobFooterConfirmText: {
+    fontFamily: FONTS.bold,
+    fontSize: 13,
+    color: '#FBFAF7',
+    fontWeight: '700',
   },
 });

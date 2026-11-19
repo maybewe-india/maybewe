@@ -15,6 +15,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAuth } from '../lib/authContext.jsx';
 import { useTheme } from '../lib/themeContext.jsx';
 import { COLORS, RADII, SHADOWS, FONTS } from '../lib/theme.js';
 import { getPlaceById } from '../lib/places.js';
@@ -25,6 +26,8 @@ import {
   finalizeHangoutPlan,
   addHangoutToTrip,
 } from '../lib/hangouts.js';
+import { getOrCreateHangoutChat } from '../lib/groupChat.js';
+import { isSupabaseConfigured, isValidUUID } from '../lib/supabaseClient.js';
 import LiveLocationConsentModal from './LiveLocationConsentModal.jsx';
 import LiveLocationMapModal from './LiveLocationMapModal.jsx';
 import { getActiveLiveLocationSession, formatRemainingTime } from '../lib/liveLocation.js';
@@ -43,6 +46,9 @@ export default function HangoutDetailModal({
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const router = useRouter();
+  const { user: authUser } = useAuth();
+  const effectiveUser = currentUser || authUser;
+  const effectiveUserId = effectiveUser?.id;
 
   const [activeHangout, setActiveHangout] = useState(hangout);
   const [userVotes, setUserVotes] = useState({});
@@ -68,6 +74,9 @@ export default function HangoutDetailModal({
   const [liveConsentVisible, setLiveConsentVisible] = useState(false);
   const [liveMapVisible, setLiveMapVisible] = useState(false);
   const [hangoutLiveSession, setHangoutLiveSession] = useState(null);
+  const [resolvedChatGroupId, setResolvedChatGroupId] = useState(null);
+  const [isOpeningChat, setIsOpeningChat] = useState(false);
+  const [isResolvingLiveTarget, setIsResolvingLiveTarget] = useState(false);
 
   useEffect(() => {
     if (hangout) {
@@ -77,13 +86,83 @@ export default function HangoutDetailModal({
         setSelectedFinalPlaceId(hangout.suggestions[0].place_id);
       }
 
-      // Check for active live location session for this hangout
-      getActiveLiveLocationSession({
-        chatGroupId: `group-hangout-${hangout.id}`,
-        currentUserId: currentUser?.id || 'user-demo-priya',
-      }).then(setHangoutLiveSession).catch(() => {});
+      // Check for active live location session and resolve real chat group
+      if (isValidUUID(hangout.id)) {
+        getOrCreateHangoutChat(hangout.id, effectiveUserId, {
+          title: hangout.title,
+          description: hangout.description,
+          destination: hangout.destination,
+        }).then((chatRes) => {
+          if (chatRes?.id && isValidUUID(chatRes.id)) {
+            setResolvedChatGroupId(chatRes.id);
+            getActiveLiveLocationSession({
+              chatGroupId: chatRes.id,
+              currentUserId: effectiveUserId || 'user-demo-priya',
+            }).then(setHangoutLiveSession).catch(() => {});
+          }
+        }).catch(() => {});
+      } else if (!isSupabaseConfigured) {
+        getActiveLiveLocationSession({
+          chatGroupId: `group-hangout-${hangout.id}`,
+          currentUserId: effectiveUserId || 'user-demo-priya',
+        }).then(setHangoutLiveSession).catch(() => {});
+      }
     }
-  }, [hangout, currentUser?.id]);
+  }, [hangout, effectiveUserId]);
+
+  const handleOpenLiveLocationConsent = async () => {
+    if (hangoutLiveSession && hangoutLiveSession.status === 'active') {
+      setLiveMapVisible(true);
+      return;
+    }
+
+    if (isSupabaseConfigured) {
+      if (!activeHangout?.id || !isValidUUID(activeHangout.id)) {
+        Alert.alert(
+          'Live Location Unavailable',
+          'An authorized hangout is required to share live location.'
+        );
+        return;
+      }
+
+      let targetGroupId = resolvedChatGroupId;
+      if (!targetGroupId || !isValidUUID(targetGroupId)) {
+        setIsResolvingLiveTarget(true);
+        try {
+          const chatRes = await getOrCreateHangoutChat(activeHangout.id, effectiveUserId, {
+            title: activeHangout.title,
+            description: activeHangout.description,
+            destination: activeHangout.destination,
+          });
+
+          if (chatRes?.id && isValidUUID(chatRes.id)) {
+            targetGroupId = chatRes.id;
+            setResolvedChatGroupId(chatRes.id);
+          } else {
+            Alert.alert(
+              'Live Location Unavailable',
+              chatRes?.error || 'An authorized chat group is required before sharing live location with this hangout.'
+            );
+            return;
+          }
+        } catch (err) {
+          Alert.alert(
+            'Live Location Unavailable',
+            err.message || 'Could not resolve hangout chat group.'
+          );
+          return;
+        } finally {
+          setIsResolvingLiveTarget(false);
+        }
+      }
+
+      if (targetGroupId && isValidUUID(targetGroupId)) {
+        setLiveConsentVisible(true);
+      }
+    } else {
+      setLiveConsentVisible(true);
+    }
+  };
 
   const loadUserVotes = async (hangoutId) => {
     const votes = await getUserHangoutVotes(hangoutId);
@@ -306,22 +385,72 @@ export default function HangoutDetailModal({
 
             {/* Open Hangout Group Chat CTA */}
             <TouchableOpacity
-              onPress={() => {
-                onClose && onClose();
-                router.push({
-                  pathname: `/chat/group-hangout-${activeHangout.id}`,
-                  params: {
-                    partnerName: activeHangout.title,
-                    destination: activeHangout.destination,
-                    isGroup: 'true',
-                  },
-                });
+              onPress={async () => {
+                if (isSupabaseConfigured) {
+                  if (!isValidUUID(activeHangout?.id)) {
+                    Alert.alert(
+                      'Group Chat Unavailable',
+                      'This demo or offline hangout does not have an active production chat group.'
+                    );
+                    return;
+                  }
+
+                  setIsOpeningChat(true);
+                  try {
+                    const res = await getOrCreateHangoutChat(activeHangout.id, effectiveUserId, {
+                      title: activeHangout.title,
+                      description: activeHangout.description,
+                      destination: activeHangout.destination,
+                    });
+
+                    if (res?.success && res?.id && isValidUUID(res.id)) {
+                      setResolvedChatGroupId(res.id);
+                      onClose && onClose();
+                      router.push({
+                        pathname: `/chat/${res.id}`,
+                        params: {
+                          partnerName: activeHangout.title,
+                          destination: activeHangout.destination,
+                          isGroup: 'true',
+                        },
+                      });
+                    } else {
+                      Alert.alert(
+                        'Group Chat Unavailable',
+                        res?.error || 'Unable to open group chat for this hangout.'
+                      );
+                    }
+                  } catch (err) {
+                    Alert.alert('Group Chat Unavailable', err?.message || 'Failed to open group chat.');
+                  } finally {
+                    setIsOpeningChat(false);
+                  }
+                } else {
+                  // Offline / Demo mode
+                  const res = await getOrCreateHangoutChat(activeHangout?.id, effectiveUserId, {
+                    title: activeHangout?.title,
+                    description: activeHangout?.description,
+                    destination: activeHangout?.destination,
+                  });
+                  onClose && onClose();
+                  router.push({
+                    pathname: `/chat/${res?.id || `group-hangout-${activeHangout?.id}`}`,
+                    params: {
+                      partnerName: activeHangout?.title,
+                      destination: activeHangout?.destination,
+                      isGroup: 'true',
+                    },
+                  });
+                }
               }}
               style={styles.openChatBarBtn}
               activeOpacity={0.85}
+              disabled={isOpeningChat}
             >
               <Ionicons name="chatbubbles" size={16} color="#FAF8F3" style={{ marginRight: 8 }} />
-              <Text style={styles.openChatBarBtnText}>Open Hangout Group Chat</Text>
+              <Text style={styles.openChatBarBtnText}>
+                {isOpeningChat ? 'Connecting to Group Chat...' : 'Open Hangout Group Chat'}
+              </Text>
               <Ionicons name="chevron-forward" size={14} color="#C8B27A" style={{ marginLeft: 'auto' }} />
             </TouchableOpacity>
 
@@ -349,22 +478,21 @@ export default function HangoutDetailModal({
                     hangoutLiveSession && hangoutLiveSession.status === 'active' && styles.hangoutLiveActionBtnActive,
                   ]}
                   activeOpacity={0.8}
-                  onPress={() => {
-                    if (hangoutLiveSession && hangoutLiveSession.status === 'active') {
-                      setLiveMapVisible(true);
-                    } else {
-                      setLiveConsentVisible(true);
-                    }
-                  }}
+                  disabled={isResolvingLiveTarget}
+                  onPress={handleOpenLiveLocationConsent}
                 >
-                  <Text
-                    style={[
-                      styles.hangoutLiveActionBtnText,
-                      hangoutLiveSession && hangoutLiveSession.status === 'active' && styles.hangoutLiveActionBtnTextActive,
-                    ]}
-                  >
-                    {hangoutLiveSession && hangoutLiveSession.status === 'active' ? 'View Map' : 'Share Location'}
-                  </Text>
+                  {isResolvingLiveTarget ? (
+                    <ActivityIndicator size="small" color="#FAF8F3" />
+                  ) : (
+                    <Text
+                      style={[
+                        styles.hangoutLiveActionBtnText,
+                        hangoutLiveSession && hangoutLiveSession.status === 'active' && styles.hangoutLiveActionBtnTextActive,
+                      ]}
+                    >
+                      {hangoutLiveSession && hangoutLiveSession.status === 'active' ? 'View Map' : 'Share Location'}
+                    </Text>
+                  )}
                 </TouchableOpacity>
               </View>
 
@@ -376,7 +504,8 @@ export default function HangoutDetailModal({
                       key={i}
                       style={[styles.intentChip, { borderColor: colors.border }]}
                       activeOpacity={0.7}
-                      onPress={() => setLiveConsentVisible(true)}
+                      disabled={isResolvingLiveTarget}
+                      onPress={handleOpenLiveLocationConsent}
                     >
                       <Ionicons name="footsteps-outline" size={11} color="#C8B27A" style={{ marginRight: 4 }} />
                       <Text style={[styles.intentChipText, { color: colors.textSecondary }]}>{intent}</Text>
@@ -627,8 +756,8 @@ export default function HangoutDetailModal({
         visible={liveConsentVisible}
         onClose={() => setLiveConsentVisible(false)}
         targetName={activeHangout.title}
-        chatGroupId={`group-hangout-${activeHangout.id}`}
-        currentUserId={currentUser?.id || 'user-demo-priya'}
+        chatGroupId={resolvedChatGroupId || (!isSupabaseConfigured ? `group-hangout-${activeHangout.id}` : null)}
+        currentUserId={effectiveUserId || 'user-demo-priya'}
         onSessionStarted={(sess) => {
           setHangoutLiveSession(sess);
           setLiveMapVisible(true);
@@ -641,7 +770,7 @@ export default function HangoutDetailModal({
         onClose={() => setLiveMapVisible(false)}
         session={hangoutLiveSession}
         companionName={activeHangout.title}
-        currentUserId={currentUser?.id || 'user-demo-priya'}
+        currentUserId={effectiveUserId || 'user-demo-priya'}
         onSessionStopped={() => setHangoutLiveSession(null)}
       />
     </Modal>

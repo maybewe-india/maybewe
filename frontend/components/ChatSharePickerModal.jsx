@@ -14,13 +14,18 @@ import {
   ScrollView,
   TextInput,
   Image,
+  Alert,
+  Linking,
+  ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getAllPlaces } from '../lib/places.js';
 import { getUserTrips } from '../lib/tripPlanner.js';
 import { fetchUserHangouts } from '../lib/hangouts.js';
+import { isSupabaseConfigured } from '../lib/supabaseClient.js';
 import { SHADOWS } from '../lib/theme';
+import * as ImagePicker from 'expo-image-picker';
 
 export default function ChatSharePickerModal({
   visible,
@@ -40,13 +45,74 @@ export default function ChatSharePickerModal({
   const [trips, setTrips] = useState([]);
   const [hangouts, setHangouts] = useState([]);
 
+  // Photo preview & caption state
+  const [selectedPhoto, setSelectedPhoto] = useState(null);
+  const [photoCaption, setPhotoCaption] = useState('');
+  const [isSendingPhoto, setIsSendingPhoto] = useState(false);
+
   useEffect(() => {
     if (visible) {
       setPlaces(getAllPlaces());
       getUserTrips(userId).then(setTrips).catch(() => {});
       fetchUserHangouts(userId).then(setHangouts).catch(() => {});
+    } else {
+      setSelectedPhoto(null);
+      setPhotoCaption('');
+      setIsSendingPhoto(false);
     }
   }, [visible, userId]);
+
+  const handlePickFromDevice = async () => {
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        if (perm.canAskAgain === false) {
+          Alert.alert(
+            'Gallery Permission Required',
+            'Please allow photo library access in device settings to share travel photos in chat.',
+            [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Open Settings', onPress: () => Linking.openSettings() },
+            ]
+          );
+        } else {
+          Alert.alert('Permission Needed', 'Gallery access is needed to select and share photos.');
+        }
+        return;
+      }
+
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        quality: 0.8,
+      });
+
+      if (!res.canceled && res.assets && res.assets[0]?.uri) {
+        setSelectedPhoto(res.assets[0]);
+      }
+    } catch (err) {
+      console.warn('Pick photo error:', err);
+      Alert.alert('Selection Error', 'Unable to pick photo from gallery. Please try again.');
+    }
+  };
+
+  const handleConfirmSendPhoto = async () => {
+    if (!selectedPhoto?.uri) return;
+    try {
+      setIsSendingPhoto(true);
+      if (onSharePhoto) {
+        await onSharePhoto(selectedPhoto.uri, photoCaption.trim());
+      }
+      setSelectedPhoto(null);
+      setPhotoCaption('');
+      onClose();
+    } catch (err) {
+      console.warn('Error sharing photo:', err);
+      Alert.alert('Sharing Failed', 'Could not share photo. Please check connection.');
+    } finally {
+      setIsSendingPhoto(false);
+    }
+  };
 
   const filteredPlaces = places.filter((p) => {
     if (!searchQuery.trim()) return true;
@@ -257,23 +323,119 @@ export default function ChatSharePickerModal({
 
             {/* 4. PHOTOS TAB */}
             {activeTab === 'photo' && (
-              <View style={styles.photoGrid}>
-                {DEMO_PHOTO_OPTIONS.map((url, idx) => (
-                  <TouchableOpacity
-                    key={idx}
-                    style={styles.photoGridItem}
-                    activeOpacity={0.8}
-                    onPress={() => {
-                      onSharePhoto && onSharePhoto(url);
-                      onClose();
-                    }}
-                  >
-                    <Image source={{ uri: url }} style={styles.photoGridImg} resizeMode="cover" />
-                    <View style={styles.photoOverlayBadge}>
-                      <Ionicons name="send" size={12} color="#FAF8F3" />
+              <View>
+                {selectedPhoto ? (
+                  <View style={styles.previewContainer}>
+                    <View style={styles.previewHeader}>
+                      <Text style={styles.previewTitle}>Photo Preview</Text>
+                      <TouchableOpacity
+                        onPress={() => setSelectedPhoto(null)}
+                        disabled={isSendingPhoto}
+                        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                      >
+                        <Ionicons name="close" size={18} color="#77766F" />
+                      </TouchableOpacity>
                     </View>
-                  </TouchableOpacity>
-                ))}
+
+                    <Image
+                      source={{ uri: selectedPhoto.uri }}
+                      style={styles.previewImage}
+                      resizeMode="cover"
+                    />
+
+                    <TextInput
+                      style={styles.captionInput}
+                      placeholder="Add a travel caption (optional)..."
+                      placeholderTextColor="#A19E95"
+                      value={photoCaption}
+                      onChangeText={setPhotoCaption}
+                      editable={!isSendingPhoto}
+                      maxLength={200}
+                    />
+
+                    <View style={styles.previewActions}>
+                      <TouchableOpacity
+                        style={styles.previewBtnChange}
+                        onPress={handlePickFromDevice}
+                        disabled={isSendingPhoto}
+                        activeOpacity={0.7}
+                      >
+                        <Ionicons name="refresh-outline" size={14} color="#171817" />
+                        <Text style={styles.previewBtnSecondaryText}>Change</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={styles.previewBtnCancel}
+                        onPress={() => {
+                          setSelectedPhoto(null);
+                          setPhotoCaption('');
+                        }}
+                        disabled={isSendingPhoto}
+                        activeOpacity={0.7}
+                      >
+                        <Text style={styles.previewBtnSecondaryText}>Cancel</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[styles.previewBtnSend, isSendingPhoto && { opacity: 0.6 }]}
+                        onPress={handleConfirmSendPhoto}
+                        disabled={isSendingPhoto}
+                        activeOpacity={0.8}
+                      >
+                        {isSendingPhoto ? (
+                          <ActivityIndicator size="small" color="#FAF8F3" />
+                        ) : (
+                          <>
+                            <Ionicons name="paper-plane" size={13} color="#FAF8F3" />
+                            <Text style={styles.previewBtnText}>Send Photo</Text>
+                          </>
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ) : (
+                  <>
+                    <TouchableOpacity
+                      style={styles.devicePickBtn}
+                      activeOpacity={0.8}
+                      onPress={handlePickFromDevice}
+                    >
+                      <Ionicons name="images-outline" size={18} color="#171817" style={{ marginRight: 8 }} />
+                      <Text style={styles.devicePickBtnText}>Choose from Device Gallery</Text>
+                    </TouchableOpacity>
+
+                    {/* Isolated Demo Photo Options (strictly in development/offline demo mode) */}
+                    {!isSupabaseConfigured && (
+                      <View style={{ marginTop: 12 }}>
+                        <Text style={styles.demoSectionLabel}>Demo Travel Inspirations</Text>
+                        <View style={styles.photoGrid}>
+                          {DEMO_PHOTO_OPTIONS.map((url, idx) => (
+                            <TouchableOpacity
+                              key={idx}
+                              style={styles.photoGridItem}
+                              activeOpacity={0.8}
+                              onPress={() => setSelectedPhoto({ uri: url })}
+                            >
+                              <Image source={{ uri: url }} style={styles.photoGridImg} resizeMode="cover" />
+                              <View style={styles.photoOverlayBadge}>
+                                <Ionicons name="eye" size={12} color="#FAF8F3" />
+                              </View>
+                            </TouchableOpacity>
+                          ))}
+                        </View>
+                      </View>
+                    )}
+
+                    {isSupabaseConfigured && (
+                      <View style={styles.productionPhotoNotice}>
+                        <Ionicons name="shield-checkmark-outline" size={20} color="#C8B27A" style={{ marginBottom: 6 }} />
+                        <Text style={styles.productionNoticeText}>
+                          Select photos from your device gallery to share memorable travel moments, local gems, or meetup coordinates with your connections.
+                        </Text>
+                      </View>
+                    )}
+                  </>
+                )}
               </View>
             )}
 
@@ -494,6 +656,20 @@ const styles = StyleSheet.create({
     color: '#8A867E',
     fontSize: 13,
   },
+  devicePickBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#EDE5DA',
+    borderRadius: 10,
+    paddingVertical: 12,
+    marginBottom: 12,
+  },
+  devicePickBtnText: {
+    color: '#171817',
+    fontSize: 13,
+    fontWeight: '600',
+  },
   photoGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -521,5 +697,108 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  previewContainer: {
+    backgroundColor: '#FAF8F3',
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#E8E3D8',
+    marginBottom: 12,
+  },
+  previewHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  previewTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#171817',
+  },
+  previewImage: {
+    width: '100%',
+    height: 220,
+    borderRadius: 10,
+    marginBottom: 12,
+    backgroundColor: '#EBE6DC',
+  },
+  captionInput: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+    color: '#171817',
+    borderWidth: 1,
+    borderColor: '#E8E3D8',
+    marginBottom: 12,
+  },
+  previewActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 8,
+  },
+  previewBtnChange: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: '#EDE5DA',
+  },
+  previewBtnCancel: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: '#F0ECE1',
+  },
+  previewBtnSend: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    backgroundColor: '#171817',
+  },
+  previewBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#FAF8F3',
+  },
+  previewBtnSecondaryText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#171817',
+  },
+  demoSectionLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#8A867E',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 8,
+  },
+  productionPhotoNotice: {
+    padding: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E8E3D8',
+    marginTop: 8,
+  },
+  productionNoticeText: {
+    fontSize: 12,
+    color: '#77766F',
+    textAlign: 'center',
+    lineHeight: 18,
   },
 });

@@ -21,6 +21,8 @@ export default function NotFoundScreen() {
           router.replace('/(auth)/signup');
         } else if (lower.includes('showcase')) {
           router.replace('/showcase');
+        } else if (lower.includes('callback') || lower.includes('auth/callback')) {
+          router.replace('/auth/callback');
         }
       } catch {
         // Fallback

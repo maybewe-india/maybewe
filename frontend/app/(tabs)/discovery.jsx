@@ -7,6 +7,7 @@ import {
   RefreshControl,
   TouchableOpacity,
   Modal,
+  Alert,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
@@ -138,15 +139,29 @@ export default function DiscoveryScreen() {
   };
 
   const handleConnect = async (traveler) => {
-    showToast(`Connection request sent to ${traveler.name}! ✈️`);
-    await sendConnectionRequest({
+    const res = await sendConnectionRequest({
       currentUserId: user?.id,
       targetUser: traveler,
       tripId: traveler.trip_id,
       note: `Hi ${traveler.name}! I noticed our travel plans to ${traveler.destination} overlap. Let's connect!`,
+      senderName: profile?.name || user?.user_metadata?.name || 'A fellow traveler',
     });
 
-    setTravelers((prev) => prev.filter((t) => t.id !== traveler.id));
+    if (res?.success) {
+      showToast(`Connection request sent to ${traveler.name}! ✈️`);
+      setTravelers((prev) => prev.filter((t) => t.id !== traveler.id));
+    } else if (res?.isVerificationRequired) {
+      Alert.alert(
+        'Identity Verification Required 🛡️',
+        res.error || 'To connect with fellow travelers, identity verification is required.',
+        [
+          { text: 'Later', style: 'cancel' },
+          { text: 'Verify Identity', onPress: () => router.push('/(auth)/verification') },
+        ]
+      );
+    } else {
+      Alert.alert('Connection Request Failed', res?.error || 'Could not send connection request.');
+    }
   };
 
   const handlePass = (traveler) => {

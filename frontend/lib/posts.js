@@ -2,6 +2,7 @@ import AsyncStorage from './safeStorage.js';
 import { supabase, isSupabaseConfigured } from './supabaseClient.js';
 import { getPlaceById } from './places.js';
 import { logNotificationEvent } from './notifications.js';
+import { uploadMedia, isLocalMediaUri, CANONICAL_BUCKETS } from './storage.js';
 
 const POSTS_STORAGE_KEY = '@maybewe_travel_posts_v1';
 const POST_LIKES_STORAGE_KEY = '@maybewe_post_likes_v1';
@@ -203,7 +204,7 @@ export async function fetchPosts({ destination, placeId, userId } = {}) {
       if (userId) query = query.eq('user_id', userId);
 
       const { data, error } = await query;
-      if (!error && Array.isArray(data) && data.length > 0) {
+      if (!error && Array.isArray(data)) {
         posts = data.map((p) => ({
           ...p,
           user_name: p.user?.name || 'Traveler',
@@ -332,13 +333,29 @@ export async function createPost(postData, authorId = null) {
     media: formattedMedia,
   };
 
-  const currentPosts = await fetchPosts();
-  const updated = [newPost, ...currentPosts];
-  await AsyncStorage.setItem(POSTS_STORAGE_KEY, JSON.stringify(updated));
-
-  // Sync to Supabase
+  // If Supabase is connected, write to server first
   if (isSupabaseConfigured && finalUserId) {
     try {
+      // 1. Upload local media to 'post-media' bucket pre-flight to prevent broken post references
+      const resolvedMediaUrls = [];
+      for (let i = 0; i < finalMedia.length; i++) {
+        const item = finalMedia[i];
+        if (isLocalMediaUri(item)) {
+          const uploadRes = await uploadMedia({
+            uri: item,
+            bucket: CANONICAL_BUCKETS.POST_MEDIA,
+            userId: finalUserId,
+            prefix: 'post',
+          });
+          if (!uploadRes.success) {
+            throw new Error(`Failed to upload post photo: ${uploadRes.error}`);
+          }
+          resolvedMediaUrls.push(uploadRes.url);
+        } else {
+          resolvedMediaUrls.push(item);
+        }
+      }
+
       const { data: dbPost, error } = await supabase
         .from('posts')
         .insert([
@@ -354,23 +371,68 @@ export async function createPost(postData, authorId = null) {
         .select()
         .single();
 
-      if (!error && dbPost) {
-        for (let i = 0; i < finalMedia.length; i++) {
-          await supabase.from('post_media').insert([
-            {
-              post_id: dbPost.id,
-              media_url: finalMedia[i],
-              display_order: i,
-            },
-          ]);
+      if (error) {
+        console.warn('Supabase createPost error:', error);
+        const isRls = error.code === '42501' ||
+          error.message?.toLowerCase().includes('row-level security') ||
+          error.message?.toLowerCase().includes('policy');
+        const errObj = new Error(
+          isRls
+            ? 'Identity verification is required to publish travel stories.'
+            : (error.message || 'Failed to create post.')
+        );
+        errObj.isVerificationRequired = isRls;
+        errObj.code = error.code;
+        errObj.success = false;
+        throw errObj;
+      }
+
+      if (dbPost) {
+        newPost.id = dbPost.id;
+        newPost.media = resolvedMediaUrls.map((url, idx) => ({
+          id: `media-${Date.now()}-${idx}`,
+          media_url: url,
+          caption: '',
+          display_order: idx,
+        }));
+        for (let i = 0; i < resolvedMediaUrls.length; i++) {
+          try {
+            await supabase.from('post_media').insert([
+              {
+                post_id: dbPost.id,
+                media_url: resolvedMediaUrls[i],
+                display_order: i,
+              },
+            ]);
+          } catch (mErr) {
+            console.warn('Error inserting post media:', mErr);
+          }
         }
+
+        // Cache locally only after Supabase confirms write
+        try {
+          const currentPosts = await fetchPosts();
+          const updated = [newPost, ...currentPosts];
+          await AsyncStorage.setItem(POSTS_STORAGE_KEY, JSON.stringify(updated));
+        } catch {}
+
+        return { ...newPost, success: true };
       }
     } catch (e) {
+      if (e.isVerificationRequired || e.code === '42501' || e.success === false) {
+        throw e;
+      }
       console.warn('Error creating post in Supabase:', e);
+      throw e;
     }
   }
 
-  return newPost;
+  // Demo fallback — strictly when Supabase is NOT configured
+  const currentPosts = await fetchPosts();
+  const updated = [newPost, ...currentPosts];
+  await AsyncStorage.setItem(POSTS_STORAGE_KEY, JSON.stringify(updated));
+
+  return { ...newPost, success: true, isDemo: true };
 }
 
 /**
@@ -406,11 +468,9 @@ export async function updatePost(postId, arg2, arg3) {
   }
   post.updated_at = new Date().toISOString();
 
-  await AsyncStorage.setItem(POSTS_STORAGE_KEY, JSON.stringify(currentPosts));
-
-  if (isSupabaseConfigured) {
+  if (isSupabaseConfigured && userId) {
     try {
-      await supabase
+      const { data, error } = await supabase
         .from('posts')
         .update({
           content: post.content,
@@ -418,13 +478,36 @@ export async function updatePost(postId, arg2, arg3) {
           place_id: post.place_id,
         })
         .eq('id', postId)
-        .eq('user_id', userId);
+        .eq('user_id', userId)
+        .select()
+        .single();
+
+      if (error) {
+        console.warn('Supabase updatePost error:', error);
+        const isRls = error.code === '42501' ||
+          error.message?.toLowerCase().includes('row-level security') ||
+          error.message?.toLowerCase().includes('policy');
+        const errObj = new Error(
+          isRls
+            ? 'Identity verification is required to edit posts.'
+            : (error.message || 'Failed to update post.')
+        );
+        errObj.isVerificationRequired = isRls;
+        errObj.code = error.code;
+        errObj.success = false;
+        throw errObj;
+      }
     } catch (e) {
+      if (e.isVerificationRequired || e.code === '42501' || e.success === false) {
+        throw e;
+      }
       console.warn('Error updating post in Supabase:', e);
+      throw e;
     }
   }
 
-  return post;
+  await AsyncStorage.setItem(POSTS_STORAGE_KEY, JSON.stringify(currentPosts));
+  return { ...post, success: true };
 }
 
 /**
@@ -439,22 +522,28 @@ export async function deletePost(postId, userId) {
     throw new Error('Unauthorized: You can only delete your own posts.');
   }
 
-  const updated = currentPosts.filter((p) => p.id !== postId);
-  await AsyncStorage.setItem(POSTS_STORAGE_KEY, JSON.stringify(updated));
-
-  if (isSupabaseConfigured) {
+  if (isSupabaseConfigured && userId) {
     try {
-      await supabase
+      const { error } = await supabase
         .from('posts')
         .delete()
         .eq('id', postId)
         .eq('user_id', userId);
+
+      if (error) {
+        console.warn('Supabase deletePost error:', error);
+        throw new Error(error.message || 'Failed to delete post.');
+      }
     } catch (e) {
       console.warn('Error deleting post in Supabase:', e);
+      throw e;
     }
   }
 
-  return { success: true };
+  const updated = currentPosts.filter((p) => p.id !== postId);
+  await AsyncStorage.setItem(POSTS_STORAGE_KEY, JSON.stringify(updated));
+
+  return { success: true, deleted_id: postId };
 }
 
 /**
@@ -502,12 +591,31 @@ export async function togglePostLike(postId, userId, likerName = 'A traveler') {
   await AsyncStorage.setItem(POSTS_STORAGE_KEY, JSON.stringify(currentPosts));
 
   // Sync to Supabase
-  if (isSupabaseConfigured) {
+  if (isSupabaseConfigured && userId) {
     try {
       if (newLikedState) {
-        await supabase
+        const { error } = await supabase
           .from('post_likes')
           .insert([{ post_id: postId, user_id: userId }]);
+
+        if (error) {
+          console.warn('Supabase togglePostLike error:', error);
+          const isRls = error.code === '42501' ||
+            error.message?.toLowerCase().includes('row-level security') ||
+            error.message?.toLowerCase().includes('policy');
+          // Revert local optimistic change on error
+          delete likesMap[likeKey];
+          if (post) post.like_count = Math.max(0, (post.like_count || 1) - 1);
+          await AsyncStorage.setItem(POST_LIKES_STORAGE_KEY, JSON.stringify(likesMap));
+          await AsyncStorage.setItem(POSTS_STORAGE_KEY, JSON.stringify(currentPosts));
+          return {
+            liked: false,
+            likeCount: post?.like_count || 0,
+            success: false,
+            isVerificationRequired: isRls,
+            error: isRls ? 'Identity verification is required to like stories.' : error.message,
+          };
+        }
       } else {
         await supabase
           .from('post_likes')
@@ -520,7 +628,7 @@ export async function togglePostLike(postId, userId, likerName = 'A traveler') {
     }
   }
 
-  return { liked: newLikedState, likeCount: post?.like_count || 0 };
+  return { liked: newLikedState, likeCount: post?.like_count || 0, success: true };
 }
 
 /**

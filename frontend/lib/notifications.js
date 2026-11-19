@@ -1,8 +1,43 @@
+// ============================================================================
+// MAYBEWE NOTIFICATIONS SERVICE (lib/notifications.js)
+// In-app notifications lifecycle, Supabase persistence, Realtime updates,
+// per-user storage isolation, and concurrency protection.
+// Note: Push notifications (APNs/FCM) are NOT implemented in this release;
+// all notifications are in-app database-driven and Realtime-backed.
+// Zero TypeScript, Pure JavaScript
+// ============================================================================
+
 import AsyncStorage from './safeStorage.js';
-import { supabase, isSupabaseConfigured } from './supabaseClient.js';
+import { supabase, isSupabaseConfigured, isValidUUID } from './supabaseClient.js';
 import { getUserNotificationPreferences } from './privacySettings.js';
 
-const NOTIFICATIONS_STORAGE_KEY = '@maybewe_app_notifications_v1';
+// User-scoped storage key generator
+const getStorageKey = (userId) => `@maybewe_app_notifications_${userId || 'guest'}`;
+
+// In-memory concurrency locks per storage key to eliminate read-modify-write race conditions
+const storageLocks = new Map();
+
+async function withStorageLock(userId, fn) {
+  const key = getStorageKey(userId);
+  const prevLock = storageLocks.get(key) || Promise.resolve();
+
+  const newLock = prevLock
+    .then(async () => {
+      try {
+        return await fn();
+      } catch (e) {
+        console.warn('Storage lock operation error:', e);
+        throw e;
+      }
+    })
+    .catch((err) => {
+      console.warn('Previous storage lock failed, continuing chain:', err);
+      return fn();
+    });
+
+  storageLocks.set(key, newLock.catch(() => {}));
+  return newLock;
+}
 
 export const NOTIFICATION_CATEGORIES = {
   CHAT_MESSAGE: 'chat_message',
@@ -31,7 +66,11 @@ export const NOTIFICATION_CATEGORIES = {
 
 /**
  * Log a notification event
- * Foundation for follow, like, hangout joined, vote, trip, and chat events.
+ * - Enforces valid UUIDs in production
+ * - Prevents duplicate notifications (60s suppression window)
+ * - Respects notification preferences for delivery while preserving event records
+ * - Protects local storage with concurrency locks
+ * - Persists to Supabase app_notifications table
  */
 export async function logNotificationEvent({
   userId,
@@ -47,143 +86,257 @@ export async function logNotificationEvent({
   data = {},
 }) {
   const targetUserId = userId || user_id || recipient_id;
-  const targetActorId = actorId || actor_id;
+  const rawActorId = actorId || actor_id;
   const targetEntityId = entityId || entity_id;
 
-  if (!targetUserId || !type) return { success: false, error: 'Missing targetUserId or type' };
+  if (!targetUserId || !type) {
+    return { success: false, error: 'Missing targetUserId or type' };
+  }
 
-  // 1. Check user notification preferences before generating non-critical notification
+  // 1. Check user notification preferences for delivery filter
+  let isDeliveryMuted = false;
   try {
     const prefs = await getUserNotificationPreferences(targetUserId);
     if (['chat_message', 'new_message', 'chat_reply', 'chat_mention'].includes(type) && !prefs.messages_enabled) {
-      return { success: false, filtered: true, reason: 'Messages disabled in preferences' };
-    }
-    if (['match_request', 'connection_accepted'].includes(type) && !prefs.connections_enabled) {
-      return { success: false, filtered: true, reason: 'Connections disabled in preferences' };
-    }
-    if (['hangout_invitation', 'hangout_invite', 'hangout_join', 'hangout_vote', 'hangout_finalized', 'hangout_schedule_update'].includes(type) && !prefs.hangouts_enabled) {
-      return { success: false, filtered: true, reason: 'Hangouts disabled in preferences' };
-    }
-    if (['trip_collaboration', 'trip_share', 'place_suggestion'].includes(type) && !prefs.trips_enabled) {
-      return { success: false, filtered: true, reason: 'Trips disabled in preferences' };
-    }
-    if (['post_interaction', 'like', 'comment', 'follow'].includes(type) && !prefs.social_enabled) {
-      return { success: false, filtered: true, reason: 'Social activity disabled in preferences' };
-    }
-    if (['review_trust'].includes(type) && !prefs.trust_enabled) {
-      return { success: false, filtered: true, reason: 'Trust updates disabled in preferences' };
+      isDeliveryMuted = true;
+    } else if (['match_request', 'connection_accepted'].includes(type) && !prefs.connections_enabled) {
+      isDeliveryMuted = true;
+    } else if (['hangout_invitation', 'hangout_invite', 'hangout_join', 'hangout_vote', 'hangout_finalized', 'hangout_schedule_update'].includes(type) && !prefs.hangouts_enabled) {
+      isDeliveryMuted = true;
+    } else if (['trip_collaboration', 'trip_share', 'place_suggestion'].includes(type) && !prefs.trips_enabled) {
+      isDeliveryMuted = true;
+    } else if (['post_interaction', 'like', 'comment', 'follow'].includes(type) && !prefs.social_enabled) {
+      isDeliveryMuted = true;
+    } else if (['review_trust'].includes(type) && !prefs.trust_enabled) {
+      isDeliveryMuted = true;
     }
   } catch (prefErr) {
     console.warn('Preference check warning:', prefErr);
   }
 
-  const defaultTitle = title || `${type ? type.charAt(0).toUpperCase() + type.slice(1).replace('_', ' ') : 'Travel'} Update`;
+  const defaultTitle = title || `${type ? type.charAt(0).toUpperCase() + type.slice(1).replace(/_/g, ' ') : 'Travel'} Update`;
 
   const notification = {
     id: `notif-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
     user_id: targetUserId,
-    actor_id: targetActorId,
+    recipient_id: targetUserId,
+    actor_id: rawActorId,
     type,
     entity_id: targetEntityId,
     title: defaultTitle,
-    message: message || `New ${type} event received.`,
-    data: data || {},
+    message: message || `New ${type.replace(/_/g, ' ')} update received.`,
+    data: {
+      ...(data || {}),
+      delivery_muted: isDeliveryMuted,
+    },
     is_read: false,
     created_at: new Date().toISOString(),
   };
 
-  // Local storage cache update
-  try {
-    const raw = await AsyncStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
-    const list = raw ? JSON.parse(raw) : [];
-    const updated = [notification, ...list.slice(0, 99)];
-    await AsyncStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(updated));
-  } catch (err) {
-    console.warn('Failed saving notification locally:', err);
-  }
+  // 2. Production Persistence Path
+  if (isSupabaseConfigured) {
+    if (!isValidUUID(targetUserId)) {
+      return { success: false, error: 'Cannot log notification for invalid user UUID in production.' };
+    }
 
-  // Supabase persist
-  if (isSupabaseConfigured && targetActorId) {
+    // Resolve actor ID: must be valid UUID or null
+    let effectiveActorId = null;
+    if (rawActorId && isValidUUID(rawActorId)) {
+      effectiveActorId = rawActorId;
+    }
+
+    const validEntityId = targetEntityId && isValidUUID(targetEntityId) ? targetEntityId : null;
+
     try {
-      await supabase.from('app_notifications').insert([
-        {
-          user_id: targetUserId,
-          actor_id: targetActorId,
-          type,
-          entity_id: targetEntityId,
-          title: defaultTitle,
-          message: notification.message,
-          data: notification.data,
-          is_read: false,
-        },
-      ]);
+      // 2a. Duplicate Prevention Check (60s suppression window)
+      const sixtySecsAgo = new Date(Date.now() - 60000).toISOString();
+      let dupQuery = supabase
+        .from('app_notifications')
+        .select('id, created_at, title, message')
+        .eq('user_id', targetUserId)
+        .eq('type', type)
+        .eq('is_read', false)
+        .gt('created_at', sixtySecsAgo);
+
+      if (validEntityId) {
+        dupQuery = dupQuery.eq('entity_id', validEntityId);
+      }
+      if (effectiveActorId) {
+        dupQuery = dupQuery.eq('actor_id', effectiveActorId);
+      }
+
+      const { data: existingNotifs, error: dupErr } = await dupQuery.limit(1);
+      if (!dupErr && existingNotifs && existingNotifs.length > 0) {
+        return {
+          success: true,
+          isDuplicate: true,
+          notification: existingNotifs[0],
+          deliveryMuted: isDeliveryMuted,
+        };
+      }
+
+      // 2b. Database Insert
+      const { data: inserted, error: insertErr } = await supabase
+        .from('app_notifications')
+        .insert([
+          {
+            user_id: targetUserId,
+            recipient_id: targetUserId,
+            actor_id: effectiveActorId,
+            type,
+            entity_id: validEntityId,
+            title: defaultTitle,
+            message: notification.message,
+            data: notification.data,
+            is_read: false,
+          },
+        ])
+        .select()
+        .single();
+
+      if (insertErr) {
+        console.warn('Supabase notification insert error:', insertErr);
+        return { success: false, error: insertErr.message, code: insertErr.code };
+      }
+
+      if (inserted) {
+        notification.id = inserted.id;
+        notification.created_at = inserted.created_at;
+      }
     } catch (e) {
       console.warn('Failed logging notification in Supabase:', e);
+      return { success: false, error: e.message || 'Database error logging notification.' };
     }
   }
 
-  return { success: true, notification };
+  // 3. Local Storage Cache Update under Concurrency Lock
+  await withStorageLock(targetUserId, async () => {
+    try {
+      const storageKey = getStorageKey(targetUserId);
+      const raw = await AsyncStorage.getItem(storageKey);
+      const list = raw ? JSON.parse(raw) : [];
+
+      // Check local duplicate
+      const isLocalDup = list.some(
+        (n) =>
+          n.user_id === targetUserId &&
+          n.type === type &&
+          !n.is_read &&
+          (n.entity_id === targetEntityId || (!n.entity_id && !targetEntityId)) &&
+          (new Date() - new Date(n.created_at) < 60000)
+      );
+
+      if (!isLocalDup) {
+        const updated = [notification, ...list.slice(0, 99)];
+        await AsyncStorage.setItem(storageKey, JSON.stringify(updated));
+      }
+    } catch (err) {
+      console.warn('Failed saving notification locally:', err);
+    }
+  });
+
+  return { success: true, notification, deliveryMuted: isDeliveryMuted };
 }
 
 /**
  * Fetch all notifications for a user
+ * In production: strictly queries Supabase; returns empty array if 0 notifications.
+ * Never injects phantom concierge starter notifications in production.
+ * In demo mode: falls back to getConciergeStarterNotifications if storage is empty.
  */
 export async function fetchUserNotifications(userId, limit = 50) {
   if (!userId) return [];
 
-  let notifications = [];
-
-  // Try Supabase first if available
+  // Production Path
   if (isSupabaseConfigured) {
+    if (!isValidUUID(userId)) return [];
+
     try {
       const { data, error } = await supabase
         .from('app_notifications')
         .select('*')
-        .eq('user_id', userId)
+        .or(`user_id.eq.${userId},recipient_id.eq.${userId}`)
         .order('created_at', { ascending: false })
         .limit(limit);
 
-      if (!error && Array.isArray(data) && data.length > 0) {
-        notifications = data;
-        await AsyncStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(notifications));
-        return notifications;
+      if (!error && Array.isArray(data)) {
+        // Cache to user-scoped storage under lock
+        await withStorageLock(userId, async () => {
+          await AsyncStorage.setItem(getStorageKey(userId), JSON.stringify(data));
+        });
+        return data;
+      }
+
+      if (error) {
+        console.warn('Supabase fetchUserNotifications error:', error);
       }
     } catch (e) {
-      console.warn('Supabase fetchUserNotifications error:', e);
+      console.warn('Supabase fetchUserNotifications network error:', e);
     }
+
+    // In production, fallback to user-scoped local cache (e.g. offline)
+    try {
+      const raw = await AsyncStorage.getItem(getStorageKey(userId));
+      if (raw) {
+        const list = JSON.parse(raw);
+        // Clean out any legacy demo seeds from production cache
+        const filtered = list.filter((n) => n.user_id === userId && !String(n.id).startsWith('seed-'));
+        return filtered;
+      }
+    } catch (e) {
+      console.warn('Local storage fetchUserNotifications error:', e);
+    }
+
+    return [];
   }
 
-  // Fallback to local storage
+  // Offline Demo Mode Path
   try {
-    const raw = await AsyncStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
+    const raw = await AsyncStorage.getItem(getStorageKey(userId));
     if (raw) {
       const list = JSON.parse(raw);
-      notifications = list.filter((n) => n.user_id === userId);
+      const filtered = list.filter((n) => n.user_id === userId);
+      if (filtered.length > 0) return filtered;
     }
   } catch (e) {
-    console.warn('Local storage fetchUserNotifications error:', e);
+    console.warn('Local demo storage fetch error:', e);
   }
 
-  // If empty, generate friendly concierge starter notifications for demo
-  if (notifications.length === 0) {
-    notifications = getConciergeStarterNotifications(userId);
-    await AsyncStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(notifications));
-  }
-
-  return notifications;
+  // Generate demo starter notifications strictly for demo mode preview
+  const demoSeed = getConciergeStarterNotifications(userId);
+  await withStorageLock(userId, async () => {
+    await AsyncStorage.setItem(getStorageKey(userId), JSON.stringify(demoSeed));
+  });
+  return demoSeed;
 }
 
 /**
  * Fetch unread notifications count
+ * In production: queries exact count from Supabase with local fallback.
  */
 export async function getUnreadNotificationsCount(userId) {
   if (!userId) return 0;
 
+  if (isSupabaseConfigured && isValidUUID(userId)) {
+    try {
+      const { count, error } = await supabase
+        .from('app_notifications')
+        .select('id', { count: 'exact', head: true })
+        .or(`user_id.eq.${userId},recipient_id.eq.${userId}`)
+        .eq('is_read', false);
+
+      if (!error && typeof count === 'number') {
+        return count;
+      }
+    } catch {}
+  }
+
+  // Local storage fallback
   try {
-    const raw = await AsyncStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
+    const raw = await AsyncStorage.getItem(getStorageKey(userId));
     if (!raw) return 0;
     const list = JSON.parse(raw);
-    return list.filter((n) => n.user_id === userId && !n.is_read).length;
+    return list.filter((n) => (n.user_id === userId || n.recipient_id === userId) && !n.is_read).length;
   } catch {
     return 0;
   }
@@ -191,30 +344,46 @@ export async function getUnreadNotificationsCount(userId) {
 
 /**
  * Mark a single notification as read
+ * Strictly enforces that only the recipient (user_id === userId) can update.
  */
 export async function markNotificationRead(notificationId, userId) {
-  if (!notificationId) return { success: false };
+  if (!notificationId || !userId) return { success: false, error: 'Missing ID' };
 
-  try {
-    const raw = await AsyncStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
-    if (raw) {
-      const list = JSON.parse(raw);
-      const updated = list.map((n) => (n.id === notificationId ? { ...n, is_read: true } : n));
-      await AsyncStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(updated));
-    }
-  } catch (e) {
-    console.warn('Error marking notification read locally:', e);
-  }
-
-  if (isSupabaseConfigured && userId) {
+  // Update local storage under concurrency lock
+  await withStorageLock(userId, async () => {
     try {
-      await supabase
+      const storageKey = getStorageKey(userId);
+      const raw = await AsyncStorage.getItem(storageKey);
+      if (raw) {
+        const list = JSON.parse(raw);
+        const updated = list.map((n) =>
+          n.id === notificationId && (n.user_id === userId || n.recipient_id === userId)
+            ? { ...n, is_read: true }
+            : n
+        );
+        await AsyncStorage.setItem(storageKey, JSON.stringify(updated));
+      }
+    } catch (e) {
+      console.warn('Error marking notification read locally:', e);
+    }
+  });
+
+  // Update Supabase in production
+  if (isSupabaseConfigured && isValidUUID(userId)) {
+    try {
+      const { error } = await supabase
         .from('app_notifications')
         .update({ is_read: true })
         .eq('id', notificationId)
-        .eq('user_id', userId);
+        .or(`user_id.eq.${userId},recipient_id.eq.${userId}`);
+
+      if (error) {
+        console.warn('Supabase markNotificationRead error:', error);
+        return { success: false, error: error.message };
+      }
     } catch (e) {
-      console.warn('Supabase markNotificationRead error:', e);
+      console.warn('Supabase markNotificationRead network error:', e);
+      return { success: false, error: e.message };
     }
   }
 
@@ -223,30 +392,44 @@ export async function markNotificationRead(notificationId, userId) {
 
 /**
  * Mark all notifications for a user as read
+ * Strictly scoped to user_id = userId.
  */
 export async function markAllNotificationsRead(userId) {
-  if (!userId) return { success: false };
+  if (!userId) return { success: false, error: 'User ID required' };
 
-  try {
-    const raw = await AsyncStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
-    if (raw) {
-      const list = JSON.parse(raw);
-      const updated = list.map((n) => (n.user_id === userId ? { ...n, is_read: true } : n));
-      await AsyncStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(updated));
-    }
-  } catch (e) {
-    console.warn('Error marking all notifications read locally:', e);
-  }
-
-  if (isSupabaseConfigured) {
+  // Update local storage under lock
+  await withStorageLock(userId, async () => {
     try {
-      await supabase
+      const storageKey = getStorageKey(userId);
+      const raw = await AsyncStorage.getItem(storageKey);
+      if (raw) {
+        const list = JSON.parse(raw);
+        const updated = list.map((n) =>
+          n.user_id === userId || n.recipient_id === userId ? { ...n, is_read: true } : n
+        );
+        await AsyncStorage.setItem(storageKey, JSON.stringify(updated));
+      }
+    } catch (e) {
+      console.warn('Error marking all notifications read locally:', e);
+    }
+  });
+
+  // Update Supabase in production
+  if (isSupabaseConfigured && isValidUUID(userId)) {
+    try {
+      const { error } = await supabase
         .from('app_notifications')
         .update({ is_read: true })
-        .eq('user_id', userId)
+        .or(`user_id.eq.${userId},recipient_id.eq.${userId}`)
         .eq('is_read', false);
+
+      if (error) {
+        console.warn('Supabase markAllNotificationsRead error:', error);
+        return { success: false, error: error.message };
+      }
     } catch (e) {
-      console.warn('Supabase markAllNotificationsRead error:', e);
+      console.warn('Supabase markAllNotificationsRead network error:', e);
+      return { success: false, error: e.message };
     }
   }
 
@@ -254,22 +437,63 @@ export async function markAllNotificationsRead(userId) {
 }
 
 /**
- * Clear notifications locally
+ * Delete / dismiss an individual notification
+ * Strictly verifies ownership (user_id === userId).
+ */
+export async function deleteNotification(notificationId, userId) {
+  if (!notificationId || !userId) return { success: false, error: 'Notification ID and User ID required' };
+
+  // Remove from local storage under lock
+  await withStorageLock(userId, async () => {
+    try {
+      const storageKey = getStorageKey(userId);
+      const raw = await AsyncStorage.getItem(storageKey);
+      if (raw) {
+        const list = JSON.parse(raw);
+        const filtered = list.filter((n) => !(n.id === notificationId && (n.user_id === userId || n.recipient_id === userId)));
+        await AsyncStorage.setItem(storageKey, JSON.stringify(filtered));
+      }
+    } catch (e) {
+      console.warn('Error deleting notification locally:', e);
+    }
+  });
+
+  // Delete from Supabase in production
+  if (isSupabaseConfigured && isValidUUID(userId)) {
+    try {
+      const { error } = await supabase
+        .from('app_notifications')
+        .delete()
+        .eq('id', notificationId)
+        .or(`user_id.eq.${userId},recipient_id.eq.${userId}`);
+
+      if (error) {
+        console.warn('Supabase deleteNotification error:', error);
+        return { success: false, error: error.message };
+      }
+    } catch (e) {
+      console.warn('Supabase deleteNotification network error:', e);
+      return { success: false, error: e.message };
+    }
+  }
+
+  return { success: true };
+}
+
+/**
+ * Clear notifications locally for a user
  */
 export async function clearNotifications(userId) {
   if (!userId) return { success: false };
 
-  try {
-    const raw = await AsyncStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
-    if (raw) {
-      const list = JSON.parse(raw);
-      const filtered = list.filter((n) => n.user_id !== userId);
-      await AsyncStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(filtered));
+  return withStorageLock(userId, async () => {
+    try {
+      await AsyncStorage.removeItem(getStorageKey(userId));
+      return { success: true };
+    } catch {
+      return { success: false };
     }
-    return { success: true };
-  } catch {
-    return { success: false };
-  }
+  });
 }
 
 /**
@@ -277,7 +501,7 @@ export async function clearNotifications(userId) {
  * Must strictly scope to: user_id = auth.uid()
  */
 export function subscribeToUserNotifications(userId, onNotificationReceived) {
-  if (!userId || !isSupabaseConfigured) {
+  if (!userId || !isSupabaseConfigured || !isValidUUID(userId)) {
     return () => {};
   }
 
@@ -314,9 +538,10 @@ export function subscribeToUserNotifications(userId, onNotificationReceived) {
     )
     .subscribe();
 
-  // Return clean cleanup function
   return () => {
-    supabase.removeChannel(channel);
+    try {
+      supabase.removeChannel(channel);
+    } catch {}
   };
 }
 
@@ -353,7 +578,7 @@ export async function notifyConnectionRequest({ recipientId, senderId, senderNam
     userId: recipientId,
     actorId: senderId,
     type: 'match_request',
-    title: `Connection Request`,
+    title: 'Connection Request',
     message: `${senderName} requested to connect for upcoming travels.`,
     data: { sender_id: senderId, sender_name: senderName, route: '/(tabs)/matches' },
   });
@@ -364,7 +589,7 @@ export async function notifyConnectionAccepted({ recipientId, partnerId, partner
     userId: recipientId,
     actorId: partnerId,
     type: 'connection_accepted',
-    title: `Connection Confirmed`,
+    title: 'Connection Confirmed',
     message: `${partnerName} accepted your travel connection! Start planning.`,
     data: { partner_id: partnerId, partner_name: partnerName, route: '/(tabs)/matches' },
   });
@@ -376,9 +601,9 @@ export async function notifyHangoutInvite({ recipientId, organizerId, organizerN
     actorId: organizerId,
     type: 'hangout_invitation',
     entityId: hangoutId,
-    title: `Hangout Invitation`,
+    title: 'Hangout Invitation',
     message: `${organizerName} invited you to "${hangoutTitle}" in ${destination}.`,
-    data: { hangout_id: hangoutId, hangout_title: hangoutTitle, destination, route: `/chat/group-hangout-${hangoutId}` },
+    data: { hangout_id: hangoutId, hangout_title: hangoutTitle, destination },
   });
 }
 
@@ -388,9 +613,9 @@ export async function notifyHangoutVote({ recipientId, voterId, voterName, hango
     actorId: voterId,
     type: 'hangout_vote',
     entityId: hangoutId,
-    title: `New Hangout Vote`,
+    title: 'New Hangout Vote',
     message: `${voterName} voted for "${placeName}" in ${hangoutTitle}.`,
-    data: { hangout_id: hangoutId, hangout_title: hangoutTitle, place_name: placeName, route: `/chat/group-hangout-${hangoutId}` },
+    data: { hangout_id: hangoutId, hangout_title: hangoutTitle, place_name: placeName },
   });
 }
 
@@ -400,9 +625,9 @@ export async function notifyHangoutFinalized({ recipientId, organizerId, organiz
     actorId: organizerId,
     type: 'hangout_finalized',
     entityId: hangoutId,
-    title: `Hangout Itinerary Finalized!`,
+    title: 'Hangout Itinerary Finalized!',
     message: `${organizerName} confirmed plan: ${placeName} at ${meetingTime}.`,
-    data: { hangout_id: hangoutId, hangout_title: hangoutTitle, route: `/chat/group-hangout-${hangoutId}` },
+    data: { hangout_id: hangoutId, hangout_title: hangoutTitle },
   });
 }
 
@@ -411,7 +636,7 @@ export async function notifyNewFollower({ recipientId, followerId, followerName 
     userId: recipientId,
     actorId: followerId,
     type: 'follow',
-    title: `New Follower`,
+    title: 'New Follower',
     message: `${followerName} started following your travel stories.`,
     data: { follower_id: followerId, follower_name: followerName, route: '/(tabs)/profile' },
   });
@@ -435,7 +660,7 @@ export async function notifyTripCollaboration({ recipientId, actorId, actorName,
     actorId,
     type: 'trip_collaboration',
     entityId: tripId,
-    title: `Trip Collaboration`,
+    title: 'Trip Collaboration',
     message: `${actorName} shared an itinerary update for ${tripDestination}.`,
     data: { trip_id: tripId, destination: tripDestination, route: '/(tabs)/trips' },
   });
@@ -447,15 +672,16 @@ export async function notifyPlaceSuggestion({ recipientId, actorId, actorName, p
     actorId,
     type: 'place_suggestion',
     entityId: placeId,
-    title: `Curated Landmark Shared`,
+    title: 'Curated Landmark Shared',
     message: `${actorName} recommended ${placeName} in ${destination}.`,
     data: { place_id: placeId, place_name: placeName, destination, route: '/(tabs)/discovery' },
   });
 }
 
-export async function notifyTrustMilestone({ recipientId, title, message, eventType }) {
+export async function notifyTrustMilestone({ recipientId, actorId = null, title, message, eventType }) {
   return logNotificationEvent({
     userId: recipientId,
+    actorId,
     type: 'review_trust',
     title: title || 'Trust Foundation Update',
     message: message || 'Your community traveler trust score was updated.',
@@ -469,21 +695,23 @@ export async function notifyLiveLocationEvent({ recipientId, actorId, actorName,
     actorId,
     type: 'live_location',
     entityId: sessionId,
-    title: `Live Travel Presence`,
+    title: 'Live Travel Presence',
     message: message || `${actorName} started sharing real-time location.`,
     data: { session_id: sessionId, route: `/chat/${sessionId}` },
   });
 }
 
 /**
- * Curated concierge seed notifications for pristine first impression
+ * Curated concierge seed notifications strictly for offline demo preview.
+ * NEVER invoked in production when Supabase is configured.
  */
 function getConciergeStarterNotifications(userId) {
   const now = Date.now();
   return [
     {
-      id: `seed-1`,
+      id: 'seed-1',
       user_id: userId,
+      recipient_id: userId,
       actor_id: 'user-demo-arjun',
       type: 'hangout_invitation',
       entity_id: 'hangout-1',
@@ -497,11 +725,12 @@ function getConciergeStarterNotifications(userId) {
         avatar_url: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500&auto=format&fit=crop&q=80',
       },
       is_read: false,
-      created_at: new Date(now - 1000 * 60 * 18).toISOString(), // 18m ago (Today)
+      created_at: new Date(now - 1000 * 60 * 18).toISOString(),
     },
     {
-      id: `seed-2`,
+      id: 'seed-2',
       user_id: userId,
+      recipient_id: userId,
       actor_id: 'user-demo-maya',
       type: 'place_suggestion',
       entity_id: 'goa-1',
@@ -515,11 +744,12 @@ function getConciergeStarterNotifications(userId) {
         avatar_url: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=500&auto=format&fit=crop&q=80',
       },
       is_read: false,
-      created_at: new Date(now - 1000 * 60 * 60 * 3).toISOString(), // 3h ago (Today)
+      created_at: new Date(now - 1000 * 60 * 60 * 3).toISOString(),
     },
     {
-      id: `seed-3`,
+      id: 'seed-3',
       user_id: userId,
+      recipient_id: userId,
       actor_id: 'user-demo-rohan',
       type: 'match_request',
       title: 'New Connection Request',
@@ -531,11 +761,12 @@ function getConciergeStarterNotifications(userId) {
         avatar_url: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=500&auto=format&fit=crop&q=80',
       },
       is_read: false,
-      created_at: new Date(now - 1000 * 60 * 60 * 22).toISOString(), // 22h ago (Yesterday)
+      created_at: new Date(now - 1000 * 60 * 60 * 22).toISOString(),
     },
     {
-      id: `seed-4`,
+      id: 'seed-4',
       user_id: userId,
+      recipient_id: userId,
       type: 'review_trust',
       title: 'Trust Milestone Achieved',
       message: 'Completed your first verified circle journey in Goa. Trust Score updated to 4.95.',
@@ -544,7 +775,19 @@ function getConciergeStarterNotifications(userId) {
         destination: 'Goa',
       },
       is_read: true,
-      created_at: new Date(now - 1000 * 60 * 60 * 48).toISOString(), // 2 days ago (Earlier)
+      created_at: new Date(now - 1000 * 60 * 60 * 48).toISOString(),
     },
   ];
 }
+
+export default {
+  logNotificationEvent,
+  fetchUserNotifications,
+  getUnreadNotificationsCount,
+  markNotificationRead,
+  markAllNotificationsRead,
+  deleteNotification,
+  clearNotifications,
+  subscribeToUserNotifications,
+  NOTIFICATION_CATEGORIES,
+};

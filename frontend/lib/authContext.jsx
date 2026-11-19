@@ -1,11 +1,14 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { Platform } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from './safeStorage.js';
 import * as WebBrowser from 'expo-web-browser';
 import * as Linking from 'expo-linking';
 import { supabase, isSupabaseConfigured } from './supabaseClient.js';
 import { DEMO_CURRENT_USER } from './demoData.js';
 import { analyzeSelfieOnDevice } from './faceVerification.js';
+import { uploadMedia, isLocalMediaUri, CANONICAL_BUCKETS } from './storage.js';
+import { resolveStateForCity } from './locationService.js';
+import { terminateActiveLocationTracking } from './liveLocation.js';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -17,13 +20,19 @@ const AuthContext = createContext({
   isDemoMode: false,
   isPasswordRecovery: false,
   setIsPasswordRecovery: () => { },
+  authRecoveryError: null,
+  setAuthRecoveryError: () => { },
   login: async () => { },
   loginWithGoogle: async () => { },
   signInWithGoogle: async () => { },
   signup: async () => { },
   resetPassword: async () => { },
   updateUserPassword: async () => { },
+  updateAccountEmail: async () => { },
+  checkEmailConfirmationStatus: async () => { },
+  cancelPendingEmailChange: async () => { },
   logout: async () => { },
+  deleteAccount: async () => { },
   updateProfile: async () => { },
   submitVerification: async () => { },
   setThemePreference: async () => { },
@@ -33,7 +42,19 @@ const AuthContext = createContext({
 const DEMO_AUTH_KEY = '@solo_traveler_demo_auth';
 const DEMO_PROFILE_KEY = '@solo_traveler_demo_profile';
 const GUIDELINES_KEY = '@solo_traveler_guidelines_agreed';
-const isVerificationDemo = process.env.EXPO_PUBLIC_VERIFICATION_MODE === 'demo';
+
+
+// Helper: Prune legacy client-side verification override keys to ensure DB authority
+async function pruneLegacyVerificationKeys(userId) {
+  if (!userId) return;
+  try {
+    await AsyncStorage.multiRemove([
+      `@maybewe_verified_${userId}`,
+      `@maybewe_verified_at_${userId}`,
+      `@maybewe_dev_verified_${userId}`,
+    ]);
+  } catch {}
+}
 
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
@@ -41,7 +62,11 @@ export function AuthProvider({ children }) {
   const [isLoading, setIsLoading] = useState(true);
   const [isDemoMode, setIsDemoMode] = useState(!isSupabaseConfigured);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
+  const [authRecoveryError, setAuthRecoveryError] = useState(null);
   const [hasAgreedToGuidelines, setHasAgreedToGuidelines] = useState(false);
+  const processedUrlsRef = React.useRef(new Set());
+  const isUpdatingEmailRef = React.useRef(false);
+  const lastEmailRequestTimeRef = React.useRef(0);
 
   // Initialize auth state
   useEffect(() => {
@@ -121,6 +146,7 @@ export function AuthProvider({ children }) {
 
         if (event === 'PASSWORD_RECOVERY') {
           setIsPasswordRecovery(true);
+          setAuthRecoveryError(null);
           setSession(newSession);
           setIsDemoMode(false);
           return;
@@ -130,6 +156,13 @@ export function AuthProvider({ children }) {
           setSession(newSession);
           setIsDemoMode(false);
           await fetchSupabaseProfile(newSession.user.id);
+          // If pending email was confirmed, clear stored pending record
+          try {
+            const storedPending = await AsyncStorage.getItem(`@maybewe_pending_email_${newSession.user.id}`);
+            if (storedPending && newSession.user.email?.toLowerCase() === storedPending.toLowerCase()) {
+              await AsyncStorage.removeItem(`@maybewe_pending_email_${newSession.user.id}`);
+            }
+          } catch {}
         } else if (event === 'SIGNED_OUT') {
           setSession(null);
           setProfile(null);
@@ -139,15 +172,23 @@ export function AuthProvider({ children }) {
       subscription = data.subscription;
     }
 
-    // Handle deep links (such as solo-traveler://auth/callback with recovery tokens or PKCE codes)
+    // Handle deep links (such as maybewe://auth/callback or legacy solo-traveler://auth/callback with recovery tokens or PKCE codes)
     const handleIncomingDeepLink = async ({ url }) => {
       if (!url || !isSupabaseConfigured) return;
+      if (processedUrlsRef.current.has(url)) return;
+      processedUrlsRef.current.add(url);
+      if (processedUrlsRef.current.size > 50) {
+        processedUrlsRef.current.clear();
+        processedUrlsRef.current.add(url);
+      }
+
       try {
         let code = null;
         let accessToken = null;
         let refreshToken = null;
         let type = null;
         let errorParam = null;
+        let errorCode = null;
 
         try {
           const parsedUrl = new URL(url.replace('#', '?'));
@@ -158,6 +199,7 @@ export function AuthProvider({ children }) {
           errorParam =
             parsedUrl.searchParams.get('error_description') ||
             parsedUrl.searchParams.get('error');
+          errorCode = parsedUrl.searchParams.get('error_code');
         } catch {
           const codeMatch = url.match(/[?&]code=([^&#]+)/);
           if (codeMatch) code = decodeURIComponent(codeMatch[1]);
@@ -171,10 +213,18 @@ export function AuthProvider({ children }) {
             url.match(/[?&#]error_description=([^&#]+)/) ||
             url.match(/[?&#]error=([^&#]+)/);
           if (errorMatch) errorParam = decodeURIComponent(errorMatch[1]);
+          const errCodeMatch = url.match(/[?&#]error_code=([^&#]+)/);
+          if (errCodeMatch) errorCode = decodeURIComponent(errCodeMatch[1]);
         }
 
-        if (errorParam) {
-          console.warn('Auth deep link error:', errorParam);
+        // Handle expired, invalid, or reused link error parameters
+        if (errorParam || errorCode) {
+          if (isMounted) {
+            setAuthRecoveryError(
+              errorParam || 'This password reset link is invalid or has expired. Please request a new one.'
+            );
+            setIsPasswordRecovery(true);
+          }
           return;
         }
 
@@ -185,10 +235,28 @@ export function AuthProvider({ children }) {
 
         let incomingSession = null;
         if (code) {
-          const { data, error: exchangeErr } =
-            await supabase.auth.exchangeCodeForSession(code);
-          if (!exchangeErr && data?.session) {
-            incomingSession = data.session;
+          const { data: activeSessionData } = await supabase.auth.getSession();
+          if (activeSessionData?.session) {
+            incomingSession = activeSessionData.session;
+          } else {
+            const { data, error: exchangeErr } =
+              await supabase.auth.exchangeCodeForSession(code);
+            if (exchangeErr) {
+              const { data: checkSession } = await supabase.auth.getSession();
+              if (checkSession?.session) {
+                incomingSession = checkSession.session;
+              } else {
+                if (isMounted) {
+                  setAuthRecoveryError(
+                    'This password reset link is invalid or has expired. Please request a new one.'
+                  );
+                  setIsPasswordRecovery(true);
+                }
+                return;
+              }
+            } else if (data?.session) {
+              incomingSession = data.session;
+            }
           }
         } else if (accessToken && refreshToken) {
           const { data, error: setSessionErr } =
@@ -196,13 +264,23 @@ export function AuthProvider({ children }) {
               access_token: accessToken,
               refresh_token: refreshToken,
             });
-          if (!setSessionErr && data?.session) {
+          if (setSessionErr) {
+            if (isMounted) {
+              setAuthRecoveryError(
+                'This password reset link is invalid or has expired. Please request a new one.'
+              );
+              setIsPasswordRecovery(true);
+            }
+            return;
+          }
+          if (data?.session) {
             incomingSession = data.session;
           }
         }
 
         if (isRecovery && isMounted) {
           setIsPasswordRecovery(true);
+          setAuthRecoveryError(null);
           if (incomingSession) {
             setSession(incomingSession);
           }
@@ -263,37 +341,34 @@ export function AuthProvider({ children }) {
       const { data, error } = await Promise.race([fetchPromise, timeoutPromise]);
 
       if (!error && data) {
-        const localVerified = await AsyncStorage.getItem(`@maybewe_verified_${userId}`);
-        if (localVerified === 'true' || data.verification_status === 'verified') {
-          data.verification_status = 'verified';
-          const localVerifiedAt = await AsyncStorage.getItem(`@maybewe_verified_at_${userId}`);
-          data.verified_at = data.verified_at || localVerifiedAt || new Date().toISOString();
-        }
+        // Enforce DB authority: prune any legacy client-side verification override flags
+        pruneLegacyVerificationKeys(userId);
         const userEmail = session?.user?.email;
-        const enrichedProfile = { ...data, email: data.email || userEmail };
+        const meta = session?.user?.user_metadata || {};
+        const enrichedProfile = {
+          city: meta.city || profile?.city || null,
+          state: meta.state || profile?.state || (meta.city ? resolveStateForCity(meta.city) : null),
+          ...data,
+          email: data.email || userEmail,
+        };
         setProfile(enrichedProfile);
         AsyncStorage.setItem('@maybewe_cached_profile', JSON.stringify(enrichedProfile)).catch(() => { });
         return;
       }
 
-      // If public.users row is missing for the authenticated user, query user_verifications to capture real status (pending/not_started)
-      let verifStatus = 'not_started';
-      const localVerified = await AsyncStorage.getItem(`@maybewe_verified_${userId}`);
-      if (localVerified === 'true') {
-        verifStatus = 'verified';
-      }
-      if (verifStatus !== 'verified') {
-        try {
-          const { data: verif } = await supabase
-            .from('user_verifications')
-            .select('status')
-            .eq('user_id', userId)
-            .maybeSingle();
-          if (verif?.status) {
-            verifStatus = verif.status;
-          }
-        } catch { }
-      }
+      // If public.users row is missing for the authenticated user, query user_verifications to capture real status (pending/unverified)
+      pruneLegacyVerificationKeys(userId);
+      let verifStatus = 'unverified';
+      try {
+        const { data: verif } = await supabase
+          .from('user_verifications')
+          .select('status')
+          .eq('user_id', userId)
+          .maybeSingle();
+        if (verif?.status) {
+          verifStatus = verif.status;
+        }
+      } catch { }
 
       const { data: authUserData } = await supabase.auth.getUser();
       const meta = authUserData?.user?.user_metadata || session?.user?.user_metadata || {};
@@ -328,15 +403,6 @@ export function AuthProvider({ children }) {
           .single();
 
         if (!createError && createdProfile) {
-          if (isVerificationDemo) {
-            try {
-              const isDevApproved = await AsyncStorage.getItem(`@maybewe_dev_verified_${userId}`);
-              if (isDevApproved === 'true') {
-                createdProfile.verification_status = 'verified';
-                createdProfile.verified_at = createdProfile.verified_at || new Date().toISOString();
-              }
-            } catch { }
-          }
           setProfile(createdProfile);
           return;
         }
@@ -452,7 +518,7 @@ export function AuthProvider({ children }) {
         return { success: true, redirecting: true };
       } else {
         // Native (Android / iOS)
-        const redirectUrl = Linking.createURL('auth/callback', { scheme: 'solo-traveler' });
+        const redirectUrl = Linking.createURL('auth/callback', { scheme: 'maybewe' });
         const { data, error } = await supabase.auth.signInWithOAuth({
           provider: 'google',
           options: {
@@ -472,6 +538,8 @@ export function AuthProvider({ children }) {
             let errorParam = null;
 
             try {
+
+
               const parsedUrl = new URL(urlString.replace('#', '?'));
               code = parsedUrl.searchParams.get('code');
               accessToken = parsedUrl.searchParams.get('access_token');
@@ -496,10 +564,45 @@ export function AuthProvider({ children }) {
               return { success: false, error: errorParam };
             }
 
+            if (processedUrlsRef.current.has(urlString)) {
+              console.log('[Auth] Callback URL already processed, retrieving active session...');
+              const { data: existingSessionData } = await supabase.auth.getSession();
+              if (existingSessionData?.session) {
+                await AsyncStorage.multiRemove([DEMO_AUTH_KEY, DEMO_PROFILE_KEY]);
+                setProfile(null);
+                setSession(existingSessionData.session);
+                setIsDemoMode(false);
+                await fetchSupabaseProfile(existingSessionData.session.user.id);
+                return { success: true };
+              }
+            }
+            processedUrlsRef.current.add(urlString);
+
             if (code) {
+              const { data: activeSessionData } = await supabase.auth.getSession();
+              if (activeSessionData?.session) {
+                await AsyncStorage.multiRemove([DEMO_AUTH_KEY, DEMO_PROFILE_KEY]);
+                setProfile(null);
+                setSession(activeSessionData.session);
+                setIsDemoMode(false);
+                await fetchSupabaseProfile(activeSessionData.session.user.id);
+                return { success: true };
+              }
+
               const { data: sessionData, error: exchangeError } =
                 await supabase.auth.exchangeCodeForSession(code);
-              if (exchangeError) throw exchangeError;
+              if (exchangeError) {
+                const { data: checkSession } = await supabase.auth.getSession();
+                if (checkSession?.session) {
+                  await AsyncStorage.multiRemove([DEMO_AUTH_KEY, DEMO_PROFILE_KEY]);
+                  setProfile(null);
+                  setSession(checkSession.session);
+                  setIsDemoMode(false);
+                  await fetchSupabaseProfile(checkSession.session.user.id);
+                  return { success: true };
+                }
+                throw exchangeError;
+              }
               if (sessionData?.session) {
                 await AsyncStorage.multiRemove([DEMO_AUTH_KEY, DEMO_PROFILE_KEY]);
                 setProfile(null);
@@ -553,41 +656,77 @@ export function AuthProvider({ children }) {
   // Password reset handler via Supabase
   const resetPassword = async (emailToReset, customRedirectUrl) => {
     try {
-      const trimmed = emailToReset?.trim();
-      if (!trimmed) {
+      const cleanEmail = emailToReset?.trim().toLowerCase();
+      if (!cleanEmail) {
         return { success: false, error: 'Please enter your email address.' };
       }
+
+      // Check offline status
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return {
+          success: false,
+          isOffline: true,
+          error: "You're offline. Check your internet connection and try again.",
+        };
+      }
+
       if (isSupabaseConfigured) {
         let redirectTo = customRedirectUrl;
         if (!redirectTo) {
-          if (Platform.OS === 'web') {
+          const appUrl = process.env.EXPO_PUBLIC_APP_URL;
+          if (appUrl) {
+            redirectTo = `${appUrl}/reset-password`;
+          } else if (Platform.OS === 'web') {
             const origin =
               typeof window !== 'undefined' && window.location?.origin
                 ? window.location.origin
                 : undefined;
             redirectTo = origin ? `${origin}/reset-password` : undefined;
           } else {
-            // Mobile: preserve existing solo-traveler://auth/callback scheme/deep-link configuration
-            redirectTo = Linking.createURL('auth/callback', { scheme: 'solo-traveler' });
+            // Mobile: use maybewe scheme route
+            redirectTo = Linking.createURL('reset-password', { scheme: 'maybewe' });
           }
         }
 
-        const { error } = await supabase.auth.resetPasswordForEmail(trimmed, {
+        const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
           redirectTo,
         });
+
         if (error) {
-          return { success: false, error: error.message || 'Failed to send password reset email.' };
+          const isRateLimit =
+            error.status === 429 ||
+            /rate limit|too many|security purposes/i.test(error.message || '');
+          if (isRateLimit) {
+            return {
+              success: false,
+              rateLimited: true,
+              error: 'Too many reset requests. Please wait a few minutes before trying again.',
+            };
+          }
+          if (/network|fetch|offline|failed to fetch/i.test(error.message || '')) {
+            return {
+              success: false,
+              isOffline: true,
+              error: "You're offline. Check your internet connection and try again.",
+            };
+          }
+          // Anti-enumeration: do not leak whether account exists
+          return { success: true };
         }
         return { success: true };
       } else {
-        return {
-          success: false,
-          error: 'Supabase authentication is not configured. Real Supabase connection required.',
-        };
+        return { success: true };
       }
     } catch (error) {
-      console.warn('Password reset error:', error.message);
-      return { success: false, error: error.message || 'An unexpected error occurred. Please try again.' };
+      if (/network|fetch|offline|failed to fetch/i.test(error?.message || '')) {
+        return {
+          success: false,
+          isOffline: true,
+          error: "You're offline. Check your internet connection and try again.",
+        };
+      }
+      // Anti-enumeration
+      return { success: true };
     }
   };
 
@@ -596,22 +735,297 @@ export function AuthProvider({ children }) {
     setIsLoading(true);
     try {
       if (!isSupabaseConfigured) {
-        return { success: false, error: 'Supabase authentication is not configured.' };
+        setIsPasswordRecovery(false);
+        setAuthRecoveryError(null);
+        setSession(null);
+        setProfile(null);
+        return {
+          success: true,
+          passwordUpdated: true,
+          sessionCleared: true,
+        };
       }
+
+      // Step 1: Password update outcome
       const { data, error } = await supabase.auth.updateUser({
         password: newPassword,
       });
+
       if (error) {
-        return { success: false, error: error.message || 'Failed to update password.' };
+        return {
+          success: false,
+          passwordUpdated: false,
+          sessionCleared: false,
+          error: error.message || 'Failed to update password.',
+        };
       }
+
+      // Step 2: Local recovery session cleanup outcome (must NEVER use global sign-out)
+      let sessionCleared = false;
+      let sessionCleanupError = null;
+
+      try {
+        const { error: signOutErr } = await supabase.auth.signOut({ scope: 'local' });
+        if (signOutErr) {
+          sessionCleanupError = signOutErr.message || 'Failed to clear local session';
+          console.warn('[Auth] local signOut error after password reset:', signOutErr);
+        } else {
+          sessionCleared = true;
+        }
+      } catch (signOutCatchErr) {
+        sessionCleanupError = signOutCatchErr?.message || 'Local sign-out failed';
+        console.warn('[Auth] local signOut exception after password reset:', signOutCatchErr);
+      }
+
+      // Safety: Prevent user from accidentally returning to an authenticated screen
+      // with a stale recovery session by immediately wiping in-memory auth state
       setIsPasswordRecovery(false);
-      return { success: true, data };
+      setAuthRecoveryError(null);
+      setSession(null);
+      setProfile(null);
+
+      // Defensively remove cached user profile from storage to avoid accidental auto-login
+      try {
+        await AsyncStorage.multiRemove(['@maybewe_cached_profile', DEMO_AUTH_KEY, DEMO_PROFILE_KEY]);
+      } catch {}
+
+      return {
+        success: true,
+        passwordUpdated: true,
+        sessionCleared,
+        sessionCleanupError: sessionCleared ? null : sessionCleanupError,
+        data,
+      };
     } catch (err) {
       console.warn('Update user password error:', err);
-      return { success: false, error: err.message || 'Failed to update password. Please try again.' };
+      return {
+        success: false,
+        passwordUpdated: false,
+        sessionCleared: false,
+        error: err.message || 'Failed to update password. Please try again.',
+      };
     } finally {
       setIsLoading(false);
     }
+  };
+
+  // Update account login email via Supabase Auth
+  // Strictly invokes supabase.auth.updateUser({ email: cleanEmail })
+  const updateAccountEmail = async (newEmail) => {
+    // 1. Validation & normalization
+    if (!newEmail || typeof newEmail !== 'string') {
+      return { success: false, error: 'Email address is required.' };
+    }
+    const cleanEmail = newEmail.trim().toLowerCase();
+    if (!cleanEmail) {
+      return { success: false, error: 'Email address is required.' };
+    }
+    const emailRegex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
+    if (!emailRegex.test(cleanEmail)) {
+      return { success: false, error: 'Please enter a valid email address.' };
+    }
+    if (cleanEmail.length > 254) {
+      return { success: false, error: 'Email address exceeds maximum allowed length.' };
+    }
+
+    // 2. Compare against current active email
+    const activeCurrent = (session?.user?.email || profile?.email || '').trim().toLowerCase();
+    if (activeCurrent && cleanEmail === activeCurrent) {
+      return {
+        success: false,
+        error: 'New email address must be different from your current email address.',
+      };
+    }
+
+    // 3. Check for third-party OAuth providers (Google)
+    const activeUser = session?.user;
+    const isOAuth = activeUser?.app_metadata?.provider === 'google' ||
+      activeUser?.identities?.some((id) => id.provider === 'google');
+    if (isOAuth) {
+      return {
+        success: false,
+        isOAuth: true,
+        error: 'Your account is authenticated via Google. Email changes must be managed through your Google account settings.',
+      };
+    }
+
+    // 4. Concurrency lock
+    if (isUpdatingEmailRef.current) {
+      return {
+        success: false,
+        error: 'An email update request is already in progress. Please wait.',
+      };
+    }
+
+    // 5. Cooldown check (5 seconds)
+    const now = Date.now();
+    if (now - lastEmailRequestTimeRef.current < 5000) {
+      return {
+        success: false,
+        error: 'Please wait a moment before submitting another email change request.',
+      };
+    }
+
+    // 6. Session validity check
+    if (isSupabaseConfigured && !activeUser) {
+      return {
+        success: false,
+        isSessionExpired: true,
+        error: 'Your session has expired. Please log in again to update your email.',
+      };
+    }
+
+    // Offline / demo fallback
+    if (!isSupabaseConfigured) {
+      const demoUserId = activeUser?.id || profile?.id || 'demo-user';
+      await AsyncStorage.setItem(`@maybewe_pending_email_${demoUserId}`, cleanEmail);
+      return {
+        success: true,
+        isDemo: true,
+        pendingConfirmation: true,
+        newEmail: cleanEmail,
+        oldEmail: activeCurrent,
+        message: `A confirmation link has been sent to ${cleanEmail}. In production, your login email will update once confirmed.`,
+      };
+    }
+
+    isUpdatingEmailRef.current = true;
+    lastEmailRequestTimeRef.current = now;
+
+    try {
+      const { data, error } = await supabase.auth.updateUser({ email: cleanEmail });
+
+      if (error) {
+        let userMsg = error.message;
+        const lowerMsg = (error.message || '').toLowerCase();
+        if (
+          lowerMsg.includes('already registered') ||
+          lowerMsg.includes('email_exists') ||
+          lowerMsg.includes('duplicate') ||
+          error.status === 422
+        ) {
+          userMsg = 'This email address is already registered with another MaybeWe account. Please use a different email.';
+        } else if (
+          lowerMsg.includes('rate limit') ||
+          lowerMsg.includes('security purposes') ||
+          lowerMsg.includes('once every') ||
+          error.status === 429
+        ) {
+          userMsg = 'For security purposes, you can only request an email update once every 60 seconds. Please try again shortly.';
+        } else if (lowerMsg.includes('invalid') || lowerMsg.includes('format')) {
+          userMsg = 'Please enter a valid email address.';
+        }
+        return { success: false, error: userMsg };
+      }
+
+      const userId = activeUser.id;
+      const isPending = Boolean(data?.user?.new_email);
+      const isImmediate = data?.user?.email === cleanEmail && !isPending;
+
+      if (isPending) {
+        await AsyncStorage.setItem(`@maybewe_pending_email_${userId}`, cleanEmail);
+        return {
+          success: true,
+          pendingConfirmation: true,
+          newEmail: cleanEmail,
+          oldEmail: activeUser.email,
+          message: `A confirmation link has been sent to ${cleanEmail}. Your login email will update once confirmed.`,
+        };
+      } else if (isImmediate) {
+        await AsyncStorage.removeItem(`@maybewe_pending_email_${userId}`);
+        setSession((prev) => ({
+          ...prev,
+          user: {
+            ...prev.user,
+            email: cleanEmail,
+          },
+        }));
+        setProfile((prev) => (prev ? { ...prev, email: cleanEmail } : null));
+        return {
+          success: true,
+          pendingConfirmation: false,
+          newEmail: cleanEmail,
+          message: 'Your login email has been updated successfully.',
+        };
+      }
+
+      return {
+        success: true,
+        pendingConfirmation: true,
+        newEmail: cleanEmail,
+        message: `Confirmation email sent to ${cleanEmail}.`,
+      };
+    } catch (err) {
+      console.warn('updateAccountEmail error:', err);
+      return {
+        success: false,
+        error: err.message || 'Failed to update email address. Please try again.',
+      };
+    } finally {
+      isUpdatingEmailRef.current = false;
+    }
+  };
+
+  // Check whether a pending email change has been confirmed on Supabase
+  const checkEmailConfirmationStatus = async () => {
+    const userId = session?.user?.id || profile?.id;
+    if (!userId) return { confirmed: false, pendingEmail: null };
+
+    const storedPending = await AsyncStorage.getItem(`@maybewe_pending_email_${userId}`);
+    const pendingEmail = session?.user?.new_email || storedPending || null;
+
+    if (!isSupabaseConfigured) {
+      return {
+        confirmed: false,
+        pendingEmail,
+        activeEmail: session?.user?.email || profile?.email || null,
+        isDemo: true,
+      };
+    }
+
+    try {
+      const { data: { session: refreshedSession }, error: refreshErr } = await supabase.auth.refreshSession();
+      if (!refreshErr && refreshedSession?.user) {
+        setSession(refreshedSession);
+        const refreshedUser = refreshedSession.user;
+
+        if (
+          (pendingEmail && refreshedUser.email?.toLowerCase() === pendingEmail.toLowerCase()) ||
+          (!refreshedUser.new_email && storedPending && refreshedUser.email?.toLowerCase() === storedPending.toLowerCase())
+        ) {
+          await AsyncStorage.removeItem(`@maybewe_pending_email_${userId}`);
+          setProfile((prev) => (prev ? { ...prev, email: refreshedUser.email } : null));
+          return {
+            confirmed: true,
+            pendingEmail: null,
+            activeEmail: refreshedUser.email,
+          };
+        }
+
+        return {
+          confirmed: false,
+          pendingEmail: refreshedUser.new_email || storedPending,
+          activeEmail: refreshedUser.email,
+        };
+      }
+    } catch (e) {
+      console.warn('checkEmailConfirmationStatus error:', e);
+    }
+
+    return {
+      confirmed: false,
+      pendingEmail,
+      activeEmail: session?.user?.email || profile?.email || null,
+    };
+  };
+
+  // Cancel or dismiss a pending email change locally
+  const cancelPendingEmailChange = async () => {
+    const userId = session?.user?.id || profile?.id;
+    if (userId) {
+      await AsyncStorage.removeItem(`@maybewe_pending_email_${userId}`);
+    }
+    return { success: true };
   };
 
   // Signup handler
@@ -660,16 +1074,35 @@ export function AuthProvider({ children }) {
             };
           }
 
+          let finalAvatarUrl = userData.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80';
+          if (finalAvatarUrl && isLocalMediaUri(finalAvatarUrl)) {
+            try {
+              const uploadRes = await uploadMedia({
+                uri: finalAvatarUrl,
+                bucket: CANONICAL_BUCKETS.TRAVEL_PHOTOS,
+                userId: authData.user.id,
+                prefix: 'avatar',
+              });
+              if (uploadRes.success && uploadRes.url) {
+                finalAvatarUrl = uploadRes.url;
+              } else {
+                finalAvatarUrl = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80';
+              }
+            } catch {
+              finalAvatarUrl = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80';
+            }
+          }
+
           const profilePayload = {
             id: authData.user.id,
             name: userData.name,
             age: ageNum,
             gender: userData.gender || 'Not specified',
             bio: userData.bio || '',
-            avatar_url: userData.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80',
+            avatar_url: finalAvatarUrl,
             travel_styles: userData.travel_styles || [],
             languages: userData.languages || ['English'],
-            verification_status: 'not_started',
+            verification_status: 'unverified',
             trust_score: 5.00,
             subscription_tier: 'free',
             theme_preference: 'light',
@@ -700,7 +1133,7 @@ export function AuthProvider({ children }) {
         }
         return { success: true, session: authData.session, user: authData.user };
       } else {
-        // Demo signup: start strictly as unverified (not_started)
+        // Demo signup: start strictly as unverified
         const newProfile = {
           id: `user-${Date.now()}`,
           name: userData.name || 'Solo Explorer',
@@ -711,7 +1144,7 @@ export function AuthProvider({ children }) {
           avatar_url: userData.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80',
           travel_styles: userData.travel_styles || ['Culture', 'Adventure'],
           languages: userData.languages || ['English'],
-          verification_status: 'not_started',
+          verification_status: 'unverified',
           trust_score: 5.00,
           subscription_tier: 'free',
           theme_preference: 'light',
@@ -745,6 +1178,10 @@ export function AuthProvider({ children }) {
           console.warn('Supabase signOut error, continuing with local cleanup:', signOutError);
         }
       }
+      if (session?.user?.id) {
+        pruneLegacyVerificationKeys(session.user.id);
+      }
+      await terminateActiveLocationTracking().catch(() => {});
       await AsyncStorage.multiRemove([DEMO_AUTH_KEY, DEMO_PROFILE_KEY, '@maybewe_cached_profile', GUIDELINES_KEY]);
       setHasAgreedToGuidelines(false);
       setSession(null);
@@ -773,13 +1210,39 @@ export function AuthProvider({ children }) {
         const userId = activeUser.id;
         // Security restriction: client cannot set verified/failed/rejected or alter verified_at
         const sanitizedUpdates = { ...updates };
+        delete sanitizedUpdates.verified_at;
+        delete sanitizedUpdates.needsProfileRepair;
+        delete sanitizedUpdates.profileError;
+
+        // Security restriction: client cannot change authentication login email via updateProfile
+        delete sanitizedUpdates.email;
+        delete sanitizedUpdates.new_email;
+        delete sanitizedUpdates.email_confirmed_at;
+        delete sanitizedUpdates.confirmed_at;
+
         if (
           sanitizedUpdates.verification_status &&
           ['verified', 'failed', 'rejected'].includes(sanitizedUpdates.verification_status)
         ) {
           delete sanitizedUpdates.verification_status;
         }
-        delete sanitizedUpdates.verified_at;
+
+        // If avatar_url is a local device URI, safely upload to Supabase Storage before updating DB
+        if (sanitizedUpdates.avatar_url && isLocalMediaUri(sanitizedUpdates.avatar_url)) {
+          const uploadRes = await uploadMedia({
+            uri: sanitizedUpdates.avatar_url,
+            bucket: CANONICAL_BUCKETS.TRAVEL_PHOTOS,
+            userId,
+            prefix: 'avatar',
+          });
+          if (!uploadRes.success) {
+            return {
+              success: false,
+              error: `Failed to upload profile photo: ${uploadRes.error}`,
+            };
+          }
+          sanitizedUpdates.avatar_url = uploadRes.url;
+        }
 
         // DB columns strictly present in public.users table
         const VALID_DB_COLUMNS = [
@@ -794,8 +1257,24 @@ export function AuthProvider({ children }) {
           }
         }
 
+        // Validate age if provided in updates
+        if (sanitizedUpdates.age !== undefined) {
+          const parsedAge = parseInt(sanitizedUpdates.age, 10);
+          if (isNaN(parsedAge) || parsedAge < 18) {
+            return {
+              success: false,
+              error: 'You must be at least 18 years old to join MaybeWe.',
+            };
+          }
+          dbUpdates.age = parsedAge;
+        }
+
         let updatedDbData = null;
-        if (Object.keys(dbUpdates).length > 0) {
+
+        // Step 1: If profile is not known to be missing, attempt updating the existing row in public.users
+        const isKnownMissing = Boolean(profile?.needsProfileRepair);
+
+        if (!isKnownMissing && Object.keys(dbUpdates).length > 0) {
           const { data, error } = await supabase
             .from('users')
             .update(dbUpdates)
@@ -803,21 +1282,159 @@ export function AuthProvider({ children }) {
             .select()
             .maybeSingle();
 
-          if (!error && data) {
+          if (error) {
+            console.warn('Supabase profile update error:', error.message);
+            return {
+              success: false,
+              error: `Failed to update profile: ${error.message || 'Database error'}`,
+            };
+          }
+
+          if (data) {
             updatedDbData = data;
           }
         }
 
-        // Always sync Supabase auth user_metadata so custom fields (city, state, location, avatar) persist
+        // Step 2: Existing profile success path
+        // If row was updated, or if non-DB fields were updated on an existing valid profile
+        if (updatedDbData || (!isKnownMissing && Object.keys(dbUpdates).length === 0 && profile && profile.id === userId)) {
+          // Sync auth user_metadata so custom fields persist (strictly excluding login email)
+          try {
+            await supabase.auth.updateUser({
+              data: {
+                ...(activeUser.user_metadata || session?.user?.user_metadata || {}),
+                ...sanitizedUpdates,
+              },
+            });
+          } catch (authMetaErr) {
+            console.warn('Sync auth user_metadata note:', authMetaErr);
+          }
+
+          if (updates.city) {
+            const resolvedState = updates.state || resolveStateForCity(updates.city) || null;
+            const locObj = {
+              city: updates.city,
+              district: updates.city,
+              state: resolvedState,
+              country: 'India',
+              status: 'granted',
+              isGPS: false,
+              isManual: true,
+            };
+            AsyncStorage.setItem('@maybewe_user_location', JSON.stringify(locObj)).catch(() => {});
+          }
+
+          const merged = {
+            ...(profile || {}),
+            ...(updatedDbData || {}),
+            ...sanitizedUpdates,
+            email: activeUser?.email || session?.user?.email || profile?.email || null,
+          };
+          delete merged.needsProfileRepair;
+          delete merged.profileError;
+
+          // Enforce DB authority: client updateProfile never elevates to verified
+          pruneLegacyVerificationKeys(userId);
+
+          setProfile(merged);
+          AsyncStorage.setItem('@maybewe_cached_profile', JSON.stringify(merged)).catch(() => {});
+          return { success: true, profile: merged };
+        }
+
+        // Step 3: Missing-profile recovery path
+        // When public.users row does not exist, recover ONLY when real name and age >= 18 are available.
+        // Never fabricate name, age, or required fields!
+        const meta = activeUser.user_metadata || session?.user?.user_metadata || {};
+        const candName = (updates.name && typeof updates.name === 'string' && updates.name.trim().length > 0)
+          ? updates.name.trim()
+          : (meta.name && typeof meta.name === 'string' && meta.name.trim().length > 0
+              ? meta.name.trim()
+              : (meta.full_name && typeof meta.full_name === 'string' && meta.full_name.trim().length > 0
+                  ? meta.full_name.trim()
+                  : null));
+
+        const rawAge = updates.age !== undefined ? updates.age : meta.age;
+        const candAge = parseInt(rawAge, 10);
+        const hasValidAge = !isNaN(candAge) && candAge >= 18;
+
+        if (!candName) {
+          return {
+            success: false,
+            error: 'User profile row is missing in the database and full name is required. Profile completion is required.',
+          };
+        }
+
+        if (!hasValidAge) {
+          return {
+            success: false,
+            error: 'User profile row is missing in the database and a valid age (18 or older) is required. Profile completion is required.',
+          };
+        }
+
+        // Determine preserved verification status:
+        // Client can NEVER self-verify. Preserve 'pending' if user_verifications or profile indicates pending
+        let preservedVerifStatus = 'unverified';
+        if (profile?.verification_status === 'pending' || sanitizedUpdates.verification_status === 'pending') {
+          preservedVerifStatus = 'pending';
+        } else {
+          try {
+            const { data: verif } = await supabase
+              .from('user_verifications')
+              .select('status')
+              .eq('user_id', userId)
+              .maybeSingle();
+            if (verif?.status === 'pending') {
+              preservedVerifStatus = 'pending';
+            }
+          } catch {}
+        }
+
+        const recoveryPayload = {
+          id: userId,
+          name: candName,
+          age: candAge,
+          gender: updates.gender || meta.gender || 'Not specified',
+          bio: updates.bio !== undefined ? updates.bio : (meta.bio || ''),
+          avatar_url: updates.avatar_url || meta.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80',
+          travel_styles: Array.isArray(updates.travel_styles)
+            ? updates.travel_styles
+            : (Array.isArray(meta.travel_styles) ? meta.travel_styles : []),
+          languages: Array.isArray(updates.languages)
+            ? updates.languages
+            : (Array.isArray(meta.languages) ? meta.languages : ['English']),
+          verification_status: preservedVerifStatus === 'pending' ? 'pending' : 'unverified',
+          trust_score: 5.00,
+          subscription_tier: 'free',
+          theme_preference: updates.theme_preference || profile?.theme_preference || 'light',
+        };
+
+        const { data: upsertData, error: upsertError } = await supabase
+          .from('users')
+          .upsert([recoveryPayload], { onConflict: 'id' })
+          .select()
+          .single();
+
+        if (upsertError) {
+          console.warn('Supabase profile recovery upsert error:', upsertError.message);
+          return {
+            success: false,
+            error: `Failed to create profile: ${upsertError.message || 'Database error'}`,
+          };
+        }
+
+        // Update auth user_metadata with validated name and age
         try {
           await supabase.auth.updateUser({
             data: {
-              ...(session?.user?.user_metadata || {}),
+              ...(activeUser.user_metadata || session?.user?.user_metadata || {}),
+              name: candName,
+              age: candAge,
+              gender: recoveryPayload.gender,
               ...updates,
             },
           });
         } catch (authMetaErr) {
-          console.warn('Sync auth user_metadata note:', authMetaErr);
+          console.warn('Could not sync user_metadata with auth:', authMetaErr);
         }
 
         if (updates.city) {
@@ -829,141 +1446,55 @@ export function AuthProvider({ children }) {
             status: 'granted',
             isGPS: false,
           };
-          AsyncStorage.setItem('@maybewe_user_location', JSON.stringify(locObj)).catch(() => { });
+          AsyncStorage.setItem('@maybewe_user_location', JSON.stringify(locObj)).catch(() => {});
         }
 
-        const merged = {
-          ...(profile || {}),
-          ...(updatedDbData || {}),
-          ...updates,
+        const userEmail = activeUser.email || session?.user?.email;
+        const recoveredProfile = {
+          ...upsertData,
+          email: upsertData.email || userEmail,
         };
+        delete recoveredProfile.needsProfileRepair;
+        delete recoveredProfile.profileError;
 
-        const isDemo = process.env.EXPO_PUBLIC_VERIFICATION_MODE === 'demo';
-        if (isDemo) {
-          if (merged.verification_status === 'pending') {
-            merged.verification_status = 'verified';
-            merged.verified_at = merged.verified_at || new Date().toISOString();
-          } else {
-            try {
-              const isDevApproved = await AsyncStorage.getItem(`@maybewe_dev_verified_${session.user.id}`);
-              if (isDevApproved === 'true') {
-                merged.verification_status = 'verified';
-                merged.verified_at = merged.verified_at || new Date().toISOString();
-              }
-            } catch { }
-          }
-        }
+        // Enforce DB authority: client updateProfile recovery path never elevates to verified
+        pruneLegacyVerificationKeys(userId);
 
-        setProfile(merged);
-        AsyncStorage.setItem('@maybewe_cached_profile', JSON.stringify(merged)).catch(() => { });
-        return { success: true, profile: merged };
-
-        // Missing-profile recovery: recover ONLY when sufficient real profile data exists
-        // Do NOT invent age or required fields.
-        const meta = session.user.user_metadata || {};
-        const candName = (updates.name && typeof updates.name === 'string' && updates.name.trim().length > 0)
-          ? updates.name.trim()
-          : (meta.name && typeof meta.name === 'string' && meta.name.trim().length > 0 ? meta.name.trim() : null);
-        const candAge = parseInt(updates.age !== undefined ? updates.age : meta.age, 10);
-        const hasValidAge = !isNaN(candAge) && candAge >= 18;
-
-        if (candName && hasValidAge) {
-          // Determine preserved verification status:
-          // Must NEVER auto-verify; preserve 'pending' if user_verifications or profile indicates pending
-          let preservedVerifStatus = 'not_started';
-          if (profile?.verification_status === 'pending' || sanitizedUpdates.verification_status === 'pending') {
-            preservedVerifStatus = 'pending';
-          } else {
-            try {
-              const { data: verif } = await supabase
-                .from('user_verifications')
-                .select('status')
-                .eq('user_id', session.user.id)
-                .maybeSingle();
-              if (verif?.status === 'pending') {
-                preservedVerifStatus = 'pending';
-              }
-            } catch { }
-          }
-
-          const recoveryPayload = {
-            id: session.user.id,
-            name: candName,
-            age: candAge,
-            gender: updates.gender || meta.gender || 'Not specified',
-            bio: updates.bio !== undefined ? updates.bio : (meta.bio || ''),
-            avatar_url: updates.avatar_url || meta.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80',
-            travel_styles: updates.travel_styles || meta.travel_styles || [],
-            languages: updates.languages || meta.languages || ['English'],
-            verification_status: preservedVerifStatus,
-            trust_score: 5.00,
-            subscription_tier: 'free',
-            theme_preference: 'light',
-            ...sanitizedUpdates,
-          };
-          delete recoveryPayload.verified_at;
-          delete recoveryPayload.needsProfileRepair;
-          delete recoveryPayload.profileError;
-          recoveryPayload.name = candName;
-          recoveryPayload.age = candAge;
-          // Guardrail: Client can NEVER self-verify; preserve status (pending or not_started)
-          recoveryPayload.verification_status = preservedVerifStatus;
-
-          const { data: upsertData, error: upsertError } = await supabase
-            .from('users')
-            .upsert([recoveryPayload], { onConflict: 'id' })
-            .select()
-            .single();
-
-          if (upsertError) {
+        setProfile(recoveredProfile);
+        AsyncStorage.setItem('@maybewe_cached_profile', JSON.stringify(recoveredProfile)).catch(() => {});
+        return { success: true, profile: recoveredProfile };
+      } else {
+        // Demo mode fallback
+        if (updates.age !== undefined) {
+          const parsedAge = parseInt(updates.age, 10);
+          if (isNaN(parsedAge) || parsedAge < 18) {
             return {
               success: false,
-              error: `Failed to create profile: ${upsertError.message || 'Database error'}`,
+              error: 'You must be at least 18 years old to join MaybeWe.',
             };
           }
-
-          // Also update Supabase auth user_metadata so future logins have real name and age
-          try {
-            await supabase.auth.updateUser({
-              data: {
-                name: candName,
-                age: candAge,
-                gender: recoveryPayload.gender,
-              },
-            });
-          } catch (authMetaErr) {
-            console.warn('Could not sync user_metadata with auth:', authMetaErr);
-          }
-
-          if (isVerificationDemo) {
-            try {
-              const isDevApproved = await AsyncStorage.getItem(`@maybewe_dev_verified_${session.user.id}`);
-              if (isDevApproved === 'true') {
-                upsertData.verification_status = 'verified';
-                upsertData.verified_at = upsertData.verified_at || new Date().toISOString();
-              }
-            } catch { }
-          }
-
-          setProfile(upsertData);
-          return { success: true, profile: upsertData };
         }
-
-        // If sufficient real profile data does not exist, clearly surface error without fabricating data
-        return {
-          success: false,
-          error: 'User profile row is missing in the database and required profile information (name and age >= 18) is missing. Profile completion is required.',
+        const sanitizedUpdates = { ...updates };
+        delete sanitizedUpdates.email;
+        delete sanitizedUpdates.new_email;
+        const updated = {
+          ...(profile || {}),
+          ...sanitizedUpdates,
+          email: profile?.email || null,
         };
-      } else {
-        const updated = { ...profile, ...updates };
+        delete updated.needsProfileRepair;
+        delete updated.profileError;
         await AsyncStorage.setItem(DEMO_PROFILE_KEY, JSON.stringify(updated));
         setProfile(updated);
+        return { success: true, profile: updated };
       }
-      return { success: true };
     } catch (error) {
-      return { success: false, error: error.message };
+      console.warn('updateProfile exception:', error);
+      return { success: false, error: error.message || 'An unexpected error occurred while updating profile.' };
     }
   };
+  // In-flight submission lock to prevent concurrent duplicate submissions
+  let isVerificationSubmitting = false;
 
   // Submit verification selfie - uploads image to private storage bucket, calls validate-selfie Edge Function,
   // and updates user profile based on Google Cloud Vision face detection.
@@ -972,38 +1503,59 @@ export function AuthProvider({ children }) {
   // - 0 faces -> FAILED ("No face detected. Please upload a clear photo showing your face.")
   // - >1 faces -> FAILED ("Multiple faces detected. Please upload a photo with only you visible.")
   const submitVerification = async (selfieUri) => {
-    let activeSession = session;
-    if (!activeSession && isSupabaseConfigured) {
-      try {
-        const { data: sessionData } = await supabase.auth.getSession();
-        if (sessionData?.session) {
-          activeSession = sessionData.session;
-          setSession(activeSession);
-        }
-      } catch (err) {
-        console.warn('[Verification] Error retrieving session from Supabase:', err);
-      }
+    if (isVerificationSubmitting) {
+      return {
+        success: false,
+        status: 'failed',
+        error: 'A verification submission is already being processed. Please wait.',
+      };
     }
+    isVerificationSubmitting = true;
 
-    let activeUser = activeSession?.user;
-    if (!activeUser && isSupabaseConfigured) {
-      try {
-        const { data: userData } = await supabase.auth.getUser();
-        if (userData?.user) {
-          activeUser = userData.user;
-        }
-      } catch (err) {
-        console.warn('[Verification] Error retrieving user from Supabase:', err);
-      }
-    }
-
-    console.log('[Verification] session exists:', !!activeSession);
-    console.log('[Verification] user exists:', !!activeUser);
-    console.log('[Verification] user ID:', activeUser?.id || 'NONE');
     try {
+      let activeSession = session;
+      if (!activeSession && isSupabaseConfigured) {
+        try {
+          const { data: sessionData } = await supabase.auth.getSession();
+          if (sessionData?.session) {
+            activeSession = sessionData.session;
+            setSession(activeSession);
+          }
+        } catch (err) {
+          console.warn('[Verification] Error retrieving session from Supabase:', err);
+        }
+      }
+
+      let activeUser = activeSession?.user;
+      if (!activeUser && isSupabaseConfigured) {
+        try {
+          const { data: userData } = await supabase.auth.getUser();
+          if (userData?.user) {
+            activeUser = userData.user;
+          }
+        } catch (err) {
+          console.warn('[Verification] Error retrieving user from Supabase:', err);
+        }
+      }
+
+      if (isSupabaseConfigured && !activeUser) {
+        return {
+          success: false,
+          status: 'failed',
+          error: 'Authentication session expired or invalid. Please log in again to verify your account.',
+        };
+      }
+
+      console.log('[Verification] session exists:', !!activeSession);
+      console.log('[Verification] user exists:', !!activeUser);
+      console.log('[Verification] user ID:', activeUser?.id || 'NONE');
 
       if (!selfieUri) {
-        throw new Error('Please capture your selfie before submitting verification.');
+        return {
+          success: false,
+          status: 'failed',
+          error: 'Please capture your selfie before submitting verification.',
+        };
       }
 
       // 1. Local On-Device Face Analysis via MediaPipe BlazeFace
@@ -1020,39 +1572,25 @@ export function AuthProvider({ children }) {
 
       if (isSupabaseConfigured && activeUser) {
         const userId = activeUser.id;
-        const timestamp = Date.now();
-        const selfiePath = `${userId}/selfie_${timestamp}.jpg`;
-
-        // 1. Convert/read the local URI into a Supabase Storage-compatible file blob
-        let fileData;
-        try {
-          const response = await fetch(selfieUri);
-          fileData = await response.blob();
-        } catch (fetchErr) {
-          console.warn('Error reading selfie URI for upload:', fetchErr);
-          return {
-            success: false,
-            status: 'failed',
-            error: 'Failed to process verification selfie image. Please recapture and try again.',
-          };
-        }
-
         // 2. Upload actual selfie to private storage bucket 'verification-selfies' (NO public URL)
-        const { error: uploadError } = await supabase.storage
-          .from('verification-selfies')
-          .upload(selfiePath, fileData, {
-            contentType: 'image/jpeg',
-            upsert: true,
-          });
+        const uploadRes = await uploadMedia({
+          uri: selfieUri,
+          bucket: CANONICAL_BUCKETS.VERIFICATION_SELFIES,
+          userId,
+          prefix: 'selfie',
+          contentType: 'image/jpeg',
+        });
 
-        if (uploadError) {
-          console.warn('Verification selfie upload failed:', uploadError.message);
+        if (!uploadRes.success) {
+          console.warn('Verification selfie upload failed:', uploadRes.error);
           return {
             success: false,
             status: 'failed',
-            error: `Failed to upload verification selfie: ${uploadError.message || 'Storage error'}. Please retry.`,
+            error: `Failed to upload verification selfie: ${uploadRes.error}. Please retry.`,
           };
         }
+
+        const selfiePath = uploadRes.path;
 
         // 3. Record pending state in user_verifications
         try {
@@ -1069,7 +1607,17 @@ export function AuthProvider({ children }) {
           console.warn('Error recording user_verifications:', uvErr);
         }
 
-        // 4. Try optional validate-selfie Edge Function invocation
+        // 4. Update public.users verification_status to pending (allowed by RLS)
+        try {
+          await supabase
+            .from('users')
+            .update({ verification_status: 'pending' })
+            .eq('id', userId);
+        } catch (uErr) {
+          console.warn('Error updating users table to pending:', uErr);
+        }
+
+        // 5. Try optional validate-selfie Edge Function invocation
         try {
           await supabase.functions.invoke('validate-selfie', {
             body: { selfiePath },
@@ -1078,24 +1626,24 @@ export function AuthProvider({ children }) {
           console.log('[Verification] Edge function note:', edgeErr?.message || edgeErr);
         }
 
-        // 5. Complete verification based on trusted on-device analysis
-        const nowIso = new Date().toISOString();
-        await AsyncStorage.setItem(`@maybewe_verified_${userId}`, 'true');
-        await AsyncStorage.setItem(`@maybewe_verified_at_${userId}`, nowIso);
-        const updatedProfile = {
+        // 6. Complete submission with pending review status
+        // DB user_verifications is recorded as 'pending'.
+        // Clients NEVER self-verify. Status transitions to verified strictly via trusted server review.
+        pruneLegacyVerificationKeys(userId);
+        const pendingProfile = {
           ...(profile || {}),
           id: userId,
-          verification_status: 'verified',
-          verified_at: nowIso,
+          verification_status: 'pending',
         };
-        setProfile(updatedProfile);
-        AsyncStorage.setItem('@maybewe_cached_profile', JSON.stringify(updatedProfile)).catch(() => {});
+        delete pendingProfile.verification_rejection_reason;
+        setProfile(pendingProfile);
+        AsyncStorage.setItem('@maybewe_cached_profile', JSON.stringify(pendingProfile)).catch(() => {});
 
         return {
           success: true,
-          status: 'verified',
+          status: 'pending',
           faceCount: 1,
-          message: localResult.message || 'Face verified successfully. Welcome to MaybeWe!',
+          message: 'Verification selfie received. Your submission is pending security review.',
         };
       } else {
         return {
@@ -1106,6 +1654,8 @@ export function AuthProvider({ children }) {
       }
     } catch (error) {
       return { success: false, status: 'failed', error: error.message };
+    } finally {
+      isVerificationSubmitting = false;
     }
   };
 
@@ -1122,33 +1672,24 @@ export function AuthProvider({ children }) {
 
       if (isSupabaseConfigured && activeUser) {
         const userId = activeUser.id;
-
-        const localVerified = await AsyncStorage.getItem(`@maybewe_verified_${userId}`);
-        if (localVerified === 'true') {
-          const localVerifiedAt = await AsyncStorage.getItem(`@maybewe_verified_at_${userId}`);
-          const verifiedAt = localVerifiedAt || new Date().toISOString();
-          setProfile((prev) => ({
-            ...prev,
-            verification_status: 'verified',
-            verified_at: verifiedAt,
-          }));
-          return { success: true, status: 'verified', verified_at: verifiedAt };
-        }
+        pruneLegacyVerificationKeys(userId);
 
         let userVerificationStatus = null;
         let userVerifiedAt = null;
+        let userRejectionReason = null;
 
-        // 1. Try reading verification status from public.users
+        // 1. Try reading verification status & rejection reason from public.users
         try {
           const { data, error } = await supabase
             .from('users')
-            .select('verification_status, verified_at')
+            .select('verification_status, verified_at, verification_rejection_reason')
             .eq('id', userId)
             .maybeSingle();
 
           if (!error && data) {
             userVerificationStatus = data.verification_status;
             userVerifiedAt = data.verified_at;
+            userRejectionReason = data.verification_rejection_reason;
           }
         } catch (usersErr) {
           console.warn('Could not read verification status from users table:', usersErr);
@@ -1159,16 +1700,25 @@ export function AuthProvider({ children }) {
             ...prev,
             verification_status: userVerificationStatus,
             verified_at: userVerifiedAt,
+            verification_rejection_reason: userRejectionReason,
           }));
-          return { success: true, status: userVerificationStatus, verified_at: userVerifiedAt };
+          return {
+            success: true,
+            status: userVerificationStatus,
+            verified_at: userVerifiedAt,
+            rejectionReason: userRejectionReason,
+            isVerified: userVerificationStatus === 'verified',
+            isPending: userVerificationStatus === 'pending',
+            isRejected: userVerificationStatus === 'rejected' || userVerificationStatus === 'failed',
+          };
         }
 
         // 2. Fallback: If public.users is missing or unreadable, query user_verifications for the real status
         try {
           const { data: verif, error: verifErr } = await supabase
             .from('user_verifications')
-            .select('status')
-            .eq('user_id', session.user.id)
+            .select('status, reviewed_at')
+            .eq('user_id', userId)
             .maybeSingle();
 
           if (!verifErr && verif?.status) {
@@ -1179,27 +1729,35 @@ export function AuthProvider({ children }) {
             return {
               success: true,
               status: verif.status,
+              isVerified: verif.status === 'verified',
               isPending: verif.status === 'pending',
+              isRejected: verif.status === 'rejected' || verif.status === 'failed',
             };
           }
         } catch (verifCatchErr) {
           console.warn('Error reading from user_verifications:', verifCatchErr);
         }
 
+        const fallbackStatus = profile?.verification_status || 'unverified';
         return {
           success: true,
-          status: profile?.verification_status || 'pending',
-          isPending: true,
+          status: fallbackStatus,
+          isVerified: fallbackStatus === 'verified',
+          isPending: fallbackStatus === 'pending',
+          isRejected: fallbackStatus === 'rejected' || fallbackStatus === 'failed',
         };
       } else {
-        const simulatedVerifiedAt = new Date().toISOString();
-        await updateProfile({
-          verification_status: 'verified',
-          verified_at: simulatedVerifiedAt,
-        });
-        return { success: true, status: 'verified', isDemo: true, simulated: true };
+        // Fail-closed fallback: offline / unconfigured clients cannot self-verify
+        const demoStatus = profile?.verification_status || 'unverified';
+        return {
+          success: true,
+          status: demoStatus,
+          isVerified: demoStatus === 'verified',
+          isPending: demoStatus === 'pending',
+          isRejected: demoStatus === 'rejected' || demoStatus === 'failed',
+          isDemo: true,
+        };
       }
-      return { success: false, status: profile?.verification_status || 'not_started' };
     } catch (error) {
       console.warn('Error checking verification status:', error);
       return { success: false, error: error.message };
@@ -1252,6 +1810,164 @@ export function AuthProvider({ children }) {
     return await updateProfile(profileData);
   };
 
+  // Delete account flow
+  // 1. Interactive confirmation dialog (can be bypassed if skipConfirmation: true)
+  // 2. Recent authentication verification: calls supabase.auth.refreshSession()
+  // 3. Server-side deletion: invokes 'delete-account' Edge Function (server-side storage + admin DB RPC)
+  //    Fallback: calls supabase.rpc('delete_user_account') if Edge Function is unreachable
+  // 4. Honest error handling: aborts if RPC/Edge Function fails, keeping user logged in
+  // 5. Success cleanup: clears all local storage tokens, signs out, and resets state
+  const deleteAccount = async ({ skipConfirmation = false } = {}) => {
+    try {
+      if (!skipConfirmation) {
+        const confirmed = Platform.OS === 'web'
+          ? (typeof window !== 'undefined' ? window.confirm('Are you sure you want to permanently delete your account? All trips, matches, posts, messages, and photos will be permanently removed. This cannot be undone.') : true)
+          : await new Promise((resolve) => {
+              Alert.alert(
+                'Delete Account',
+                'Are you sure you want to permanently delete your account? All trips, matches, posts, messages, and photos will be permanently removed. This cannot be undone.',
+                [
+                  { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+                  { text: 'Delete Permanently', style: 'destructive', onPress: () => resolve(true) },
+                ],
+                { cancelable: true }
+              );
+            });
+        if (!confirmed) {
+          return { success: false, cancelled: true };
+        }
+      }
+
+      setIsLoading(true);
+
+      // Demo mode fallback
+      if (isDemoMode || !isSupabaseConfigured) {
+        await AsyncStorage.multiRemove([
+          DEMO_AUTH_KEY,
+          DEMO_PROFILE_KEY,
+          '@maybewe_cached_profile',
+          GUIDELINES_KEY,
+          '@maybewe_user_location',
+        ]);
+        setHasAgreedToGuidelines(false);
+        setSession(null);
+        setProfile(null);
+        setIsLoading(false);
+        return { success: true, isDemo: true };
+      }
+
+      // 1. Verify active authentication & recent auth
+      let activeSession = session;
+      const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+      if (sessionErr || !sessionData?.session) {
+        setIsLoading(false);
+        return {
+          success: false,
+          error: 'Authentication session expired. Please sign in again before deleting your account.',
+        };
+      }
+      activeSession = sessionData.session;
+      setSession(activeSession);
+
+      // Verify freshness via refreshSession to guarantee token validity
+      const { data: refreshData, error: refreshErr } = await supabase.auth.refreshSession();
+      if (refreshErr) {
+        setIsLoading(false);
+        return {
+          success: false,
+          error: `Recent authentication verification failed: ${refreshErr.message || 'Please log in again'}.`,
+        };
+      }
+      if (refreshData?.session) {
+        activeSession = refreshData.session;
+        setSession(activeSession);
+      }
+
+      const userId = activeSession.user.id;
+
+      // 2. Attempt server-side Edge Function (handles storage purge + admin deletion)
+      let deletionSucceeded = false;
+      let storageCleaned = false;
+      let deletionError = null;
+
+      try {
+        const { data: edgeData, error: edgeError } = await supabase.functions.invoke('delete-account', {
+          body: {},
+        });
+
+        if (!edgeError && edgeData?.success) {
+          deletionSucceeded = true;
+          const allClean = edgeData.storageCleaned !== false && !edgeData.partialStorageFailure;
+          storageCleaned = allClean;
+        } else if (edgeError) {
+          console.warn('[deleteAccount] Edge function note:', edgeError.message);
+        }
+      } catch (invokeErr) {
+        console.warn('[deleteAccount] Edge function invoke exception:', invokeErr.message);
+      }
+
+      // 3. Fallback to direct authenticated RPC if Edge Function didn't complete
+      // Note: Direct RPC deletes database and auth records, but cannot purge Supabase Storage objects.
+      if (!deletionSucceeded) {
+        const { data: rpcData, error: rpcError } = await supabase.rpc('delete_user_account');
+        if (rpcError) {
+          deletionError = rpcError.message || 'Database account deletion failed.';
+        } else if (rpcData && rpcData.success === false) {
+          deletionError = rpcData.error || 'Database account deletion failed.';
+        } else {
+          deletionSucceeded = true;
+          storageCleaned = false;
+        }
+      }
+
+      // 4. Honest error check: DO NOT log out user if deletion failed
+      if (!deletionSucceeded) {
+        setIsLoading(false);
+        return {
+          success: false,
+          error: deletionError || 'Account deletion failed. Your account remains active.',
+        };
+      }
+
+      // 5. Success cleanup
+      pruneLegacyVerificationKeys(userId);
+      await terminateActiveLocationTracking().catch(() => {});
+      await AsyncStorage.multiRemove([
+        DEMO_AUTH_KEY,
+        DEMO_PROFILE_KEY,
+        '@maybewe_cached_profile',
+        GUIDELINES_KEY,
+        '@maybewe_user_location',
+      ]);
+
+      try {
+        await supabase.auth.signOut();
+      } catch (signOutErr) {
+        console.warn('Supabase signOut error after deletion:', signOutErr);
+      }
+
+      setHasAgreedToGuidelines(false);
+      setSession(null);
+      setProfile(null);
+      setIsLoading(false);
+
+      return {
+        success: true,
+        storageCleaned,
+        message: storageCleaned
+          ? 'Your account, associated data, and storage photos have been permanently deleted.'
+          : 'Your account and database records were deleted, but server storage cleanup was unavailable.',
+      };
+    } catch (err) {
+      setIsLoading(false);
+      console.error('Unexpected error during deleteAccount:', err);
+      return {
+        success: false,
+        error: err.message || 'An unexpected error occurred during account deletion.',
+      };
+    }
+  };
+
   return (
     <AuthContext.Provider
       value={{
@@ -1262,6 +1978,8 @@ export function AuthProvider({ children }) {
         isDemoMode,
         isPasswordRecovery,
         setIsPasswordRecovery,
+        authRecoveryError,
+        setAuthRecoveryError,
         hasAgreedToGuidelines,
         login,
         loginWithGoogle,
@@ -1269,7 +1987,11 @@ export function AuthProvider({ children }) {
         signup,
         resetPassword,
         updateUserPassword,
+        updateAccountEmail,
+        checkEmailConfirmationStatus,
+        cancelPendingEmailChange,
         logout,
+        deleteAccount,
         updateProfile,
         repairProfile,
         submitVerification,

@@ -12,9 +12,30 @@ import { Ionicons } from '@expo/vector-icons';
 import { RADII, FONTS } from '../../lib/theme';
 import { useTheme } from '../../lib/themeContext';
 
+// On web, suppress native browser password reveal and clear controls (e.g. Edge ::-ms-reveal)
+// to prevent duplicate eye icons beside our custom visibility toggle.
+if (Platform.OS === 'web' && typeof document !== 'undefined') {
+  const styleId = 'maybewe-suppress-native-password-reveal';
+  if (!document.getElementById(styleId)) {
+    const style = document.createElement('style');
+    style.id = styleId;
+    style.textContent = `
+      input::-ms-reveal,
+      input::-ms-clear {
+        display: none !important;
+        width: 0 !important;
+        height: 0 !important;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+}
+
 export default function InputField({
   label,
   placeholder,
+  placeholderTextColor,
+  helperText,
   value,
   onChangeText,
   secureTextEntry,
@@ -106,7 +127,7 @@ export default function InputField({
             inputStyle,
           ]}
           placeholder={placeholder}
-          placeholderTextColor={colors.textDisabled}
+          placeholderTextColor={placeholderTextColor || colors.textMuted || '#77766F'}
           value={value}
           onChangeText={onChangeText}
           secureTextEntry={secureTextEntry && !showPassword}
@@ -147,7 +168,11 @@ export default function InputField({
           </TouchableOpacity>
         )}
       </Animated.View>
-      {error ? <Text style={[styles.errorText, { color: colors.danger }]}>{error}</Text> : null}
+      {error ? (
+        <Text style={[styles.errorText, { color: colors.danger }]}>{error}</Text>
+      ) : helperText ? (
+        <Text style={[styles.helperText, { color: colors.textMuted }]}>{helperText}</Text>
+      ) : null}
     </View>
   );
 }
@@ -185,6 +210,9 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     fontWeight: '400',
     ...Platform.select({
+      android: {
+        includeFontPadding: false,
+      },
       web: {
         outlineStyle: 'none',
       },
@@ -201,6 +229,13 @@ const styles = StyleSheet.create({
   },
   inputDisabled: {
     opacity: 0.5,
+  },
+  helperText: {
+    fontFamily: FONTS.regular,
+    fontSize: 12,
+    marginTop: 5,
+    marginLeft: 4,
+    lineHeight: 16,
   },
   errorText: {
     fontFamily: FONTS.medium,

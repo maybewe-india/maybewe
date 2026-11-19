@@ -148,39 +148,28 @@ Deno.serve(async (req) => {
       );
     }
 
-    // 7. Record verification submission in user_verifications
+    // 7. Record verification submission in user_verifications as PENDING
+    // Blind automatic approval is strictly disabled.
+    // Decisions (verified/rejected) must be conferred by an authorized reviewer
+    // via process_verification_decision RPC or trusted server-side liveness worker.
     await serviceRoleClient.from('user_verifications').upsert({
       user_id: userId,
       selfie_path: targetPath,
-      status: 'verified',
+      status: 'pending',
       submitted_at: new Date().toISOString(),
-      reviewed_at: new Date().toISOString(),
+      reviewed_at: null,
     }, { onConflict: 'user_id' });
 
-    // 8. Execute trusted verification decision RPC to update public.users
-    const { error: rpcError } = await serviceRoleClient.rpc('process_verification_decision', {
-      p_user_id: userId,
-      p_status: 'verified',
-      p_review_notes: 'On-device MediaPipe BlazeFace verified: 1 face confirmed',
-    });
-
-    if (rpcError) {
-      console.error('Failed to update verification status in database:', rpcError);
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: 'Failed to record verification approval in database.',
-        }),
-        { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
-    }
+    // 8. Ensure user record in public.users is set to pending
+    await serviceRoleClient.from('users').update({
+      verification_status: 'pending',
+    }).eq('id', userId);
 
     return new Response(
       JSON.stringify({
         success: true,
-        status: 'verified',
-        faceCount: 1,
-        message: 'Face verified successfully. Welcome to MaybeWe!',
+        status: 'pending',
+        message: 'Selfie received and registered for security review. Verification is pending approval.',
       }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );

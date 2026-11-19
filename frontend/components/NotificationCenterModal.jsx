@@ -21,8 +21,11 @@ import {
   fetchUserNotifications,
   markNotificationRead,
   markAllNotificationsRead,
+  deleteNotification,
   subscribeToUserNotifications,
 } from '../lib/notifications.js';
+import { isSupabaseConfigured, isValidUUID } from '../lib/supabaseClient.js';
+import { getOrCreateHangoutChat } from '../lib/groupChat.js';
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get('window');
 
@@ -95,6 +98,12 @@ export default function NotificationCenterModal({
     setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
   };
 
+  const handleDismissNotification = async (notificationId, e) => {
+    e && e.stopPropagation && e.stopPropagation();
+    await deleteNotification(notificationId, userId);
+    setNotifications((prev) => prev.filter((n) => n.id !== notificationId));
+  };
+
   const handleNotificationPress = async (item) => {
     if (!item.is_read) {
       markNotificationRead(item.id, userId);
@@ -137,12 +146,39 @@ export default function NotificationCenterModal({
       const hId = data.hangout_id || item.entity_id;
       if (onOpenHangout && hId) {
         onOpenHangout(hId);
-      } else {
+        return;
+      }
+
+      // If data explicitly includes a valid real group_id, route directly to chat
+      if (data?.group_id && isValidUUID(data.group_id)) {
         router.push({
-          pathname: `/chat/group-hangout-${hId || '1'}`,
+          pathname: `/chat/${data.group_id}`,
           params: { isGroup: 'true', partnerName: data.hangout_title || 'Hangout' },
         });
+        return;
       }
+
+      // If valid hangout UUID, resolve group or safely navigate to hangouts hub
+      if (hId && isValidUUID(hId)) {
+        getOrCreateHangoutChat(hId)
+          .then((res) => {
+            if (res?.success && res?.id && isValidUUID(res.id)) {
+              router.push({
+                pathname: `/chat/${res.id}`,
+                params: { isGroup: 'true', partnerName: data.hangout_title || 'Hangout' },
+              });
+            } else {
+              router.push('/(tabs)/matches');
+            }
+          })
+          .catch(() => {
+            router.push('/(tabs)/matches');
+          });
+        return;
+      }
+
+      // Safe fallback when hangout ID is missing or invalid: navigate to hangouts tab in matches
+      router.push('/(tabs)/matches');
       return;
     }
 
@@ -177,13 +213,20 @@ export default function NotificationCenterModal({
     }
 
     if (type === 'live_location') {
-      const sId = data.session_id || item.entity_id;
-      router.push(`/chat/${sId || 'group-goa-circle'}`);
+      const gId = data.group_id || data.chat_group_id;
+      if (gId && isValidUUID(gId)) {
+        router.push({
+          pathname: `/chat/${gId}`,
+          params: { chatGroupId: gId, isGroup: 'true' },
+        });
+      } else {
+        router.push('/(tabs)/matches');
+      }
       return;
     }
 
-    // Default fallback
-    if (data.route) {
+    // Default fallback (strictly disallow routing to synthetic group-hangout- IDs)
+    if (data.route && typeof data.route === 'string' && !data.route.includes('group-hangout-')) {
       router.push(data.route);
     }
   };
@@ -488,8 +531,18 @@ export default function NotificationCenterModal({
                           )}
                         </View>
 
-                        {/* Chevron */}
-                        <Ionicons name="chevron-forward" size={14} color="#8C8983" style={{ marginLeft: 6 }} />
+                        {/* Card Actions: Dismiss & Chevron */}
+                        <View style={{ flexDirection: 'row', alignItems: 'center', marginLeft: 6 }}>
+                          <TouchableOpacity
+                            onPress={(e) => handleDismissNotification(item.id, e)}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                            style={{ padding: 4, marginRight: 2 }}
+                            accessibilityLabel="Dismiss notification"
+                          >
+                            <Ionicons name="close" size={14} color="#8C8983" />
+                          </TouchableOpacity>
+                          <Ionicons name="chevron-forward" size={14} color="#8C8983" />
+                        </View>
                       </TouchableOpacity>
                     );
                   })}

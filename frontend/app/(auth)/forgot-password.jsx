@@ -28,6 +28,7 @@ export default function ForgotPasswordScreen() {
   const [errorMessage, setErrorMessage] = useState('');
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [submittedEmail, setSubmittedEmail] = useState('');
+  const isSubmittingRef = React.useRef(false);
 
   useEffect(() => {
     if (Platform.OS === 'web' && typeof document !== 'undefined') {
@@ -36,30 +37,53 @@ export default function ForgotPasswordScreen() {
   }, []);
 
   const handleResetPassword = async () => {
-    const trimmed = email.trim();
-    if (!trimmed) {
+    if (isSubmittingRef.current || loading) return;
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
       setErrorMessage('Please enter your email address.');
       return;
     }
 
-    // Basic email format validation
+    // Basic email format validation without overly restrictive regex
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(trimmed)) {
+    if (!emailRegex.test(cleanEmail)) {
       setErrorMessage('Please enter a valid email address.');
       return;
     }
 
+    // Check offline status
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setErrorMessage("You're offline. Check your internet connection and try again.");
+      return;
+    }
+
+    isSubmittingRef.current = true;
     setLoading(true);
     setErrorMessage('');
 
-    const res = await resetPassword(trimmed);
-    setLoading(false);
-
-    if (res.success) {
-      setSubmittedEmail(trimmed);
-      setIsSubmitted(true);
-    } else {
-      setErrorMessage(res.error || 'Failed to send password reset email. Please try again.');
+    try {
+      const res = await resetPassword(cleanEmail);
+      if (res?.rateLimited) {
+        setErrorMessage('Too many reset requests. Please wait a few minutes before trying again.');
+        return;
+      }
+      if (res?.isOffline) {
+        setErrorMessage("You're offline. Check your internet connection and try again.");
+        return;
+      }
+      if (res?.success) {
+        setSubmittedEmail(cleanEmail);
+        setIsSubmitted(true);
+      } else {
+        setErrorMessage(res?.error || 'Failed to send password reset email. Please try again.');
+      }
+    } catch (err) {
+      console.warn('Reset password error:', err);
+      setErrorMessage('An unexpected error occurred. Please try again.');
+    } finally {
+      setLoading(false);
+      isSubmittingRef.current = false;
     }
   };
 
@@ -178,7 +202,7 @@ export default function ForgotPasswordScreen() {
 
                 <Text style={styles.successTitle}>Check your inbox</Text>
                 <Text style={styles.successMessage}>
-                  We have sent password recovery instructions to:
+                  If an account exists for this email, you'll receive instructions to reset your password.
                 </Text>
                 <Text style={styles.successEmail}>{submittedEmail}</Text>
 
@@ -188,7 +212,7 @@ export default function ForgotPasswordScreen() {
 
                 <PrimaryButton
                   title="Back to Sign In"
-                  onPress={() => router.push('/(auth)/login')}
+                  onPress={() => router.replace('/(auth)/login')}
                   size="lg"
                   style={styles.actionCTA}
                 />

@@ -4,7 +4,7 @@
 // Zero TypeScript, Pure JavaScript/JSX
 // ============================================================================
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -15,8 +15,12 @@ import {
   Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
 import * as Location from 'expo-location';
 import { DURATION_OPTIONS, PRIVACY_MODES, startLiveLocationSession } from '../lib/liveLocation.js';
+import { getUserPrivacySettings } from '../lib/privacySettings.js';
+import { isValidUUID, isSupabaseConfigured } from '../lib/supabaseClient.js';
+import { useAuth } from '../lib/authContext.jsx';
 import { SHADOWS } from '../lib/theme';
 
 export default function LiveLocationConsentModal({
@@ -27,17 +31,51 @@ export default function LiveLocationConsentModal({
   targetUserId = null,
   chatGroupId = null,
   matchId = null,
-  currentUserId = 'user-demo-priya',
+  currentUserId = null,
 }) {
+  const router = useRouter();
+  const { user } = useAuth();
   const [selectedDuration, setSelectedDuration] = useState('1h');
-  const [privacyMode, setPrivacyMode] = useState('precise'); // 'precise' | 'approximate'
+  const [privacyMode, setPrivacyMode] = useState('approximate'); // Privacy-first default (Migration 07)
   const [loading, setLoading] = useState(false);
 
+  const effectiveOwnerId = (user?.id && isValidUUID(user.id)) ? user.id : currentUserId;
+
+  // Hydrate user's saved default location privacy mode
+  useEffect(() => {
+    if (visible && effectiveOwnerId) {
+      getUserPrivacySettings(effectiveOwnerId)
+        .then((settings) => {
+          if (settings?.live_location_default_mode) {
+            setPrivacyMode(settings.live_location_default_mode);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [visible, effectiveOwnerId]);
+
   const handleStartShare = async () => {
+    // Validate authorized target before requesting location or initiating session
+    const hasValidTarget = isSupabaseConfigured
+      ? Boolean(
+          (chatGroupId && isValidUUID(chatGroupId)) ||
+          (matchId && isValidUUID(matchId)) ||
+          (targetUserId && isValidUUID(targetUserId))
+        )
+      : Boolean(chatGroupId || matchId || targetUserId);
+
+    if (!hasValidTarget) {
+      Alert.alert(
+        'Unable to Share Location',
+        'An authorized target (user, chat group, or match) is required.'
+      );
+      return;
+    }
+
     setLoading(true);
     try {
-      // Foreground device location request only
-      let coords = { latitude: 15.5801, longitude: 73.7432 };
+      // Foreground device location request only — strictly null fallback, never fabricated
+      let coords = null;
       let accuracy = 12;
 
       try {
@@ -55,32 +93,75 @@ export default function LiveLocationConsentModal({
           }
         } else {
           Alert.alert(
-            'Location Permission Denied',
-            'Foreground location was not granted by your device settings. A simulated travel coordinate will be used for demonstration.',
-            [{ text: 'Continue' }]
+            'Location Permission Required',
+            'Foreground device location permission is required by your device to share live location with companions.'
           );
+          setLoading(false);
+          return;
         }
       } catch (locErr) {
         console.warn('Device location retrieval fallback:', locErr);
+        Alert.alert(
+          'Location Unavailable',
+          'Unable to determine device location. Please ensure location services are enabled on your device.'
+        );
+        setLoading(false);
+        return;
+      }
+
+      if (!coords || typeof coords.latitude !== 'number' || typeof coords.longitude !== 'number') {
+        Alert.alert(
+          'Location Unavailable',
+          'Valid device GPS coordinates could not be retrieved.'
+        );
+        setLoading(false);
+        return;
       }
 
       const session = await startLiveLocationSession({
-        ownerId: currentUserId,
-        targetUserId,
-        chatGroupId,
-        matchId,
+        ownerId: effectiveOwnerId,
+        targetUserId: isSupabaseConfigured ? (isValidUUID(targetUserId) ? targetUserId : null) : targetUserId,
+        chatGroupId: isSupabaseConfigured ? (isValidUUID(chatGroupId) ? chatGroupId : null) : chatGroupId,
+        matchId: isSupabaseConfigured ? (isValidUUID(matchId) ? matchId : null) : matchId,
         coords,
         duration: selectedDuration,
         privacyMode,
         accuracy,
       });
 
+      if (session?.success === false) {
+        if (session.isVerificationRequired) {
+          Alert.alert(
+            'Identity Verification Required',
+            'You must verify your government ID and selfie before sharing live location with travelers.',
+            [
+              { text: 'Later', style: 'cancel' },
+              { text: 'Verify Now', onPress: () => { onClose(); router.push('/(auth)/verification'); } },
+            ]
+          );
+        } else {
+          Alert.alert('Unable to Share Location', session.error || 'Please check your connection and try again.');
+        }
+        return;
+      }
+
       if (onSessionStarted) {
         onSessionStarted(session);
       }
       onClose();
     } catch (err) {
-      Alert.alert('Unable to Share Location', err.message || 'Please check your connection and try again.');
+      if (err.isVerificationRequired || err.code === '42501') {
+        Alert.alert(
+          'Identity Verification Required',
+          'You must verify your government ID and selfie before sharing live location with travelers.',
+          [
+            { text: 'Later', style: 'cancel' },
+            { text: 'Verify Now', onPress: () => { onClose(); router.push('/(auth)/verification'); } },
+          ]
+        );
+      } else {
+        Alert.alert('Unable to Share Location', err.message || 'Please check your connection and try again.');
+      }
     } finally {
       setLoading(false);
     }

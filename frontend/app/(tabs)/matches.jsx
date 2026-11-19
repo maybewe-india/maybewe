@@ -31,11 +31,11 @@ import ChatInboxView from '../../components/ChatInboxView.jsx';
 export default function MatchesScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const { colors, isDark } = useTheme();
 
-  const [mainSection, setMainSection] = useState('chats'); // 'chats' | 'hangouts'
-  const [activeTab, setActiveTab] = useState('connections'); // 'connections' | 'requests'
+  const [mainSection, setMainSection] = useState('chats'); // 'chats' | 'hangouts' | 'requests'
+  const [activeTab, setActiveTab] = useState('requests'); // 'requests' | 'connections'
   const [matches, setMatches] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -68,13 +68,30 @@ export default function MatchesScreen() {
   };
 
   const handleAccept = async (matchId) => {
-    await updateMatchStatus(matchId, 'accepted');
-    Alert.alert('Connected! 🎉', 'You can now coordinate itineraries and chat directly.');
-    fetchMatches();
+    const senderName = profile?.name || user?.user_metadata?.name || 'A fellow traveler';
+    const res = await updateMatchStatus(matchId, 'accepted', user?.id, senderName);
+    if (res?.success) {
+      Alert.alert('Connected! 🎉', 'You can now coordinate itineraries and chat directly.');
+      fetchMatches();
+    } else if (res?.isVerificationRequired) {
+      Alert.alert(
+        'Identity Verification Required 🛡️',
+        res.error || 'To accept connections and coordinate trips, identity verification is required.',
+        [
+          { text: 'Later', style: 'cancel' },
+          { text: 'Verify Identity', onPress: () => router.push('/(auth)/verification') },
+        ]
+      );
+    } else {
+      Alert.alert('Connection Failed', res?.error || 'Could not accept connection. Please try again.');
+    }
   };
 
   const handleDecline = async (matchId) => {
-    await updateMatchStatus(matchId, 'declined');
+    const res = await updateMatchStatus(matchId, 'declined', user?.id);
+    if (!res?.success && !res?.isDemo) {
+      Alert.alert('Error', res?.error || 'Could not update connection request.');
+    }
     fetchMatches();
   };
 
@@ -82,11 +99,14 @@ export default function MatchesScreen() {
     router.push({
       pathname: `/chat/${match.id}`,
       params: {
+        matchId: match.id,
+        partnerId: match.user?.id,
         partnerName: match.user?.name,
         partnerAvatar: match.user?.avatar_url,
         partnerScore: match.user?.trust_score,
         partnerVerified: match.user?.verification_status === 'verified',
         destination: match.trip?.destination || 'Upcoming Trip',
+        isGroup: 'false',
       },
     });
   };
@@ -95,8 +115,10 @@ export default function MatchesScreen() {
     router.push({
       pathname: `/review/${match.id}`,
       params: {
+        matchId: match.id,
         reviewedId: match.user?.id,
         reviewedName: match.user?.name,
+        tripId: match.trip?.id || match.trip_id || null,
         tripDestination: match.trip?.destination,
       },
     });
@@ -201,11 +223,12 @@ export default function MatchesScreen() {
           />
         ) : mainSection === 'chats' ? (
           <ChatInboxView
-            userId={user?.id || 'user-demo-priya'}
+            userId={user?.id}
             onSelectConversation={(conv) => {
               router.push({
                 pathname: `/chat/${conv.id}`,
                 params: {
+                  chatGroupId: conv.id,
                   partnerName: conv.name,
                   partnerAvatar: conv.avatar_url,
                   destination: conv.destination,
@@ -227,74 +250,179 @@ export default function MatchesScreen() {
               <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />
             }
           >
-            {pendingRequests.length > 0 ? (
-              pendingRequests.map((req) => (
-                <View key={req.id} style={[styles.requestCard, { backgroundColor: 'rgba(251, 250, 247, 0.95)', borderColor: '#D7D2C8' }, SHADOWS.card]}>
-                  <View style={styles.cardTopRow}>
-                    <Avatar
-                      uri={req.user?.avatar_url}
-                      name={req.user?.name}
-                      size={56}
-                      verified={req.user?.verification_status === 'verified'}
-                      ringVariant="peach"
-                    />
+            {/* Segmented Sub-Tabs: Requests vs Connected Partners */}
+            <View style={styles.subTabRow}>
+              <TouchableOpacity
+                style={[styles.subTabPill, activeTab === 'requests' && styles.subTabPillActive]}
+                onPress={() => setActiveTab('requests')}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.subTabPillText, activeTab === 'requests' && styles.subTabPillTextActive]}>
+                  Pending Requests ({pendingRequests.length})
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.subTabPill, activeTab === 'connections' && styles.subTabPillActive]}
+                onPress={() => setActiveTab('connections')}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.subTabPillText, activeTab === 'connections' && styles.subTabPillTextActive]}>
+                  Connected Partners ({connections.length})
+                </Text>
+              </TouchableOpacity>
+            </View>
 
-                    <View style={styles.cardInfo}>
-                      <View style={styles.nameScoreRow}>
-                        <Text style={[styles.userName, { color: colors.textPrimary }]}>{req.user?.name}</Text>
-                        <TrustBadge
-                          score={req.user?.trust_score || 4.8}
-                          verificationStatus={req.user?.verification_status}
-                          variant="compact"
+            {activeTab === 'requests' ? (
+              pendingRequests.length > 0 ? (
+                pendingRequests.map((req) => {
+                  const isIncoming = req.is_incoming !== false && req.user_a_id !== user?.id;
+                  return (
+                    <View key={req.id} style={[styles.requestCard, { backgroundColor: 'rgba(251, 250, 247, 0.95)', borderColor: '#D7D2C8' }, SHADOWS.card]}>
+                      <View style={styles.cardTopRow}>
+                        <Avatar
+                          uri={req.user?.avatar_url}
+                          name={req.user?.name}
+                          size={56}
+                          verified={req.user?.verification_status === 'verified'}
+                          ringVariant="peach"
                         />
+
+                        <View style={styles.cardInfo}>
+                          <View style={styles.nameScoreRow}>
+                            <Text style={[styles.userName, { color: colors.textPrimary }]}>{req.user?.name}</Text>
+                            <TrustBadge
+                              score={req.user?.trust_score || 4.8}
+                              verificationStatus={req.user?.verification_status}
+                              variant="compact"
+                            />
+                          </View>
+
+                          <Text style={[styles.tripMeta, { color: colors.textSecondary }]} numberOfLines={1}>
+                            📍 {req.trip?.destination || 'Upcoming Trip'} ({req.trip?.dates || `${req.trip?.date_from || ''} – ${req.trip?.date_to || ''}`})
+                          </Text>
+
+                          {req.user?.travel_styles && (
+                            <Text style={[styles.stylesNote, { color: colors.textMuted }]}>
+                              Travel styles: {Array.isArray(req.user.travel_styles) ? req.user.travel_styles.slice(0, 2).join(', ') : req.user.travel_styles}
+                            </Text>
+                          )}
+                        </View>
                       </View>
 
-                      <Text style={[styles.tripMeta, { color: colors.textSecondary }]} numberOfLines={1}>
-                        📍 {req.trip?.destination} ({req.trip?.dates})
-                      </Text>
+                      {/* Initial Note */}
+                      {req.initialNote && (
+                        <View style={[styles.noteBox, { backgroundColor: '#F1EEE6', borderColor: '#D7D2C8', borderWidth: 1 }]}>
+                          <Text style={[styles.noteText, { color: colors.textSecondary }]}>"{req.initialNote}"</Text>
+                        </View>
+                      )}
 
-                      {req.user?.travel_styles && (
-                        <Text style={[styles.stylesNote, { color: colors.textMuted }]}>
-                          Travel styles: {req.user.travel_styles.slice(0, 2).join(', ')}
-                        </Text>
+                      {/* Actions */}
+                      {isIncoming ? (
+                        <View style={styles.requestActionsRow}>
+                          <TouchableOpacity
+                            onPress={() => handleDecline(req.id)}
+                            style={[styles.declineBtn, { backgroundColor: '#F1EEE6', borderColor: '#D7D2C8', borderWidth: 1 }]}
+                            activeOpacity={0.7}
+                          >
+                            <Text style={[styles.declineBtnText, { color: '#171817' }]}>Decline</Text>
+                          </TouchableOpacity>
+
+                          <TouchableOpacity
+                            onPress={() => handleAccept(req.id)}
+                            style={[styles.acceptBtn, { backgroundColor: '#171817', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)' }]}
+                            activeOpacity={0.85}
+                          >
+                            <Ionicons name="checkmark-circle" size={17} color="#B99A5E" style={{ marginRight: 6 }} />
+                            <Text style={[styles.acceptBtnText, { color: '#FBFAF7' }]}>Accept Connection</Text>
+                          </TouchableOpacity>
+                        </View>
+                      ) : (
+                        <View style={styles.requestActionsRow}>
+                          <View style={styles.pendingBadge}>
+                            <Ionicons name="time-outline" size={14} color="#756345" style={{ marginRight: 5 }} />
+                            <Text style={styles.pendingBadgeText}>Request Sent • Awaiting Response</Text>
+                          </View>
+                          <TouchableOpacity
+                            onPress={() => handleDecline(req.id)}
+                            style={[styles.declineBtn, { backgroundColor: '#F1EEE6', borderColor: '#D7D2C8', borderWidth: 1, paddingHorizontal: 12 }]}
+                            activeOpacity={0.7}
+                          >
+                            <Text style={[styles.declineBtnText, { color: '#756345', fontSize: 12 }]}>Withdraw</Text>
+                          </TouchableOpacity>
+                        </View>
                       )}
                     </View>
-                  </View>
-
-                  {/* Initial Note */}
-                  {req.initialNote && (
-                    <View style={[styles.noteBox, { backgroundColor: '#F1EEE6', borderColor: '#D7D2C8', borderWidth: 1 }]}>
-                      <Text style={[styles.noteText, { color: colors.textSecondary }]}>"{req.initialNote}"</Text>
-                    </View>
-                  )}
-
-                  {/* Accept / Decline Action Buttons */}
-                  <View style={styles.requestActionsRow}>
-                    <TouchableOpacity
-                      onPress={() => handleDecline(req.id)}
-                      style={[styles.declineBtn, { backgroundColor: '#F1EEE6', borderColor: '#D7D2C8', borderWidth: 1 }]}
-                      activeOpacity={0.7}
-                    >
-                      <Text style={[styles.declineBtnText, { color: '#171817' }]}>Decline</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      onPress={() => handleAccept(req.id)}
-                      style={[styles.acceptBtn, { backgroundColor: '#171817', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)' }]}
-                      activeOpacity={0.85}
-                    >
-                      <Ionicons name="checkmark-circle" size={17} color="#B99A5E" style={{ marginRight: 6 }} />
-                      <Text style={[styles.acceptBtnText, { color: '#FBFAF7' }]}>Accept Connection</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              ))
+                  );
+                })
+              ) : (
+                <EmptyState
+                  icon="mail-unread-outline"
+                  title="No pending requests"
+                  description="When other MaybeWe travelers reach out to join your trips, their connection requests will appear here."
+                />
+              )
             ) : (
-              <EmptyState
-                icon="mail-unread-outline"
-                title="No pending requests"
-                description="When other MaybeWe travelers reach out to join your trips, their connection requests will appear here."
-              />
+              /* Connected Partners Tab */
+              connections.length > 0 ? (
+                connections.map((conn) => (
+                  <View key={conn.id} style={[styles.requestCard, { backgroundColor: 'rgba(251, 250, 247, 0.95)', borderColor: '#D7D2C8' }, SHADOWS.card]}>
+                    <View style={styles.cardTopRow}>
+                      <Avatar
+                        uri={conn.user?.avatar_url}
+                        name={conn.user?.name}
+                        size={56}
+                        verified={conn.user?.verification_status === 'verified'}
+                        ringVariant="peach"
+                      />
+
+                      <View style={styles.cardInfo}>
+                        <View style={styles.nameScoreRow}>
+                          <Text style={[styles.userName, { color: colors.textPrimary }]}>{conn.user?.name}</Text>
+                          <TrustBadge
+                            score={conn.user?.trust_score || 4.9}
+                            verificationStatus={conn.user?.verification_status}
+                            variant="compact"
+                          />
+                        </View>
+
+                        <Text style={[styles.tripMeta, { color: colors.textSecondary }]} numberOfLines={1}>
+                          📍 {conn.trip?.destination || 'Upcoming Trip'} ({conn.trip?.dates || `${conn.trip?.date_from || ''} – ${conn.trip?.date_to || ''}`})
+                        </Text>
+
+                        <Text style={[styles.stylesNote, { color: '#756345' }]}>
+                          Connected Travel Partner
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.requestActionsRow}>
+                      <TouchableOpacity
+                        onPress={() => openReview(conn)}
+                        style={[styles.declineBtn, { backgroundColor: '#F1EEE6', borderColor: '#D7D2C8', borderWidth: 1, flexDirection: 'row', alignItems: 'center' }]}
+                        activeOpacity={0.7}
+                      >
+                        <Ionicons name="star-outline" size={14} color="#756345" style={{ marginRight: 5 }} />
+                        <Text style={[styles.declineBtnText, { color: '#756345' }]}>Review</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        onPress={() => openChat(conn)}
+                        style={[styles.acceptBtn, { backgroundColor: '#171817', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)', flexDirection: 'row', alignItems: 'center' }]}
+                        activeOpacity={0.85}
+                      >
+                        <Ionicons name="chatbubbles" size={15} color="#B99A5E" style={{ marginRight: 6 }} />
+                        <Text style={[styles.acceptBtnText, { color: '#FBFAF7' }]}>Open Chat</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ))
+              ) : (
+                <EmptyState
+                  icon="people-outline"
+                  title="No connected partners yet"
+                  description="When you accept connection requests from fellow travelers, you can coordinate trips, chat directly, and write reviews here."
+                />
+              )
             )}
           </ScrollView>
         )}
@@ -315,6 +443,7 @@ export default function MatchesScreen() {
         hangout={selectedHangout}
         visible={!!selectedHangout}
         onClose={() => setSelectedHangout(null)}
+        currentUser={user}
         onUpdate={() => setHangoutsKey((k) => k + 1)}
         onAddToTrip={(place) => {
           setAddToTripPlace(place);
@@ -556,6 +685,50 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: '#0F172A',
+  },
+
+  /* Sub Tab Row for Requests & Connected Partners */
+  subTabRow: {
+    flexDirection: 'row',
+    marginBottom: 16,
+    gap: 8,
+  },
+  subTabPill: {
+    paddingVertical: 7,
+    paddingHorizontal: 14,
+    borderRadius: RADII.full,
+    backgroundColor: 'rgba(251, 250, 247, 0.95)',
+    borderWidth: 1,
+    borderColor: '#D7D2C8',
+  },
+  subTabPillActive: {
+    backgroundColor: '#171817',
+    borderColor: '#171817',
+  },
+  subTabPillText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 12,
+    color: '#756345',
+  },
+  subTabPillTextActive: {
+    color: '#FAF8F3',
+    fontWeight: '700',
+  },
+  pendingBadge: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    backgroundColor: '#F1EEE6',
+    borderRadius: RADII.lg,
+    borderWidth: 1,
+    borderColor: '#D7D2C8',
+  },
+  pendingBadgeText: {
+    fontFamily: FONTS.regular,
+    fontSize: 12,
+    color: '#756345',
   },
 
   /* Main Switcher */

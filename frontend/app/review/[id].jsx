@@ -19,6 +19,7 @@ import { COLORS, GRADIENTS, RADII, SHADOWS, FONTS, PALETTE } from '../../lib/the
 import { useAuth } from '../../lib/authContext';
 import { useTheme } from '../../lib/themeContext';
 import { submitReview } from '../../lib/reviews';
+import { supabase, isSupabaseConfigured, isValidUUID } from '../../lib/supabaseClient';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 
@@ -44,7 +45,14 @@ const EXPERIENCE_TAGS = [
 export default function ReviewScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { id: matchId, reviewedId, reviewedName, tripDestination, tripDates } = useLocalSearchParams();
+  const {
+    id: matchId,
+    reviewedId: paramReviewedId,
+    reviewedName,
+    tripDestination,
+    tripDates,
+    tripId: paramTripId,
+  } = useLocalSearchParams();
   const { user, profile } = useAuth();
   const { colors, isDark } = useTheme();
 
@@ -53,6 +61,35 @@ export default function ReviewScreen() {
   const [comment, setComment] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submittedSuccess, setSubmittedSuccess] = useState(false);
+
+  // Target reviewee resolution if only matchId is present
+  const [resolvedRevieweeId, setResolvedRevieweeId] = useState(
+    paramReviewedId && isValidUUID(paramReviewedId) ? paramReviewedId : null
+  );
+  const [resolvedTripId, setResolvedTripId] = useState(
+    paramTripId && isValidUUID(paramTripId) ? paramTripId : null
+  );
+
+  React.useEffect(() => {
+    let isMounted = true;
+    if (isSupabaseConfigured && !paramReviewedId && matchId && isValidUUID(matchId) && user?.id) {
+      supabase
+        .from('matches')
+        .select('id, user_a_id, user_b_id, trip_id')
+        .eq('id', matchId)
+        .maybeSingle()
+        .then(({ data: matchData, error: matchErr }) => {
+          if (!isMounted || matchErr || !matchData) return;
+          const otherUserId = matchData.user_a_id === user.id ? matchData.user_b_id : matchData.user_a_id;
+          if (otherUserId) setResolvedRevieweeId(otherUserId);
+          if (matchData.trip_id) setResolvedTripId(matchData.trip_id);
+        })
+        .catch((err) => console.warn('Could not resolve match reviewee:', err));
+    }
+    return () => {
+      isMounted = false;
+    };
+  }, [matchId, paramReviewedId, user?.id]);
 
   // Animated Star Scales
   const starScales = [
@@ -86,24 +123,86 @@ export default function ReviewScreen() {
   };
 
   const handleSubmit = async () => {
+    // 1. Verification status guard
+    if (isSupabaseConfigured && profile && profile.verification_status !== 'verified') {
+      Alert.alert(
+        'Identity Verification Required 🛡️',
+        'You must verify your government ID and selfie before submitting reviews for travelers.',
+        [
+          { text: 'Later', style: 'cancel' },
+          { text: 'Verify Now', onPress: () => router.push('/(auth)/verification') },
+        ]
+      );
+      return;
+    }
+
+    // 2. Target reviewee guard
+    const effectiveReviewedId = paramReviewedId || resolvedRevieweeId;
+    if (isSupabaseConfigured && (!effectiveReviewedId || !isValidUUID(effectiveReviewedId))) {
+      Alert.alert(
+        'Unable to Submit Review',
+        'A valid, authorized traveler connection is required before leaving a review.'
+      );
+      return;
+    }
+
+    // 3. Self-review prevention
+    if (user?.id && effectiveReviewedId && user.id === effectiveReviewedId) {
+      Alert.alert('Invalid Action', 'You cannot submit a review for yourself.');
+      return;
+    }
+
+    // 4. Rating bounds guard
+    if (!rating || rating < 1 || rating > 5) {
+      Alert.alert('Invalid Rating', 'Please select a star rating between 1 and 5.');
+      return;
+    }
+
     setSubmitting(true);
     const tagSummary = selectedTags.length > 0 ? `Tags: ${selectedTags.join(', ')}. ` : '';
     const fullComment = `${tagSummary}${comment.trim()}`.trim();
 
     const res = await submitReview({
       reviewerId: user?.id,
-      reviewedId: reviewedId || matchId || 'user-001',
-      tripId: null,
+      reviewedId: isSupabaseConfigured ? effectiveReviewedId : (effectiveReviewedId || 'user-demo-arjun'),
+      tripId: resolvedTripId || paramTripId || null,
       rating,
       comment: fullComment,
-      reviewerName: profile?.name || 'Verified Traveler',
+      reviewerName: profile?.name || user?.user_metadata?.name || 'Verified Traveler',
     });
     setSubmitting(false);
 
-    if (res.success) {
+    if (res?.success) {
       setSubmittedSuccess(true);
+    } else if (res?.isVerificationRequired) {
+      Alert.alert(
+        'Identity Verification Required 🛡️',
+        res.error || 'You must verify your government ID and selfie before submitting reviews.',
+        [
+          { text: 'Later', style: 'cancel' },
+          { text: 'Verify Now', onPress: () => router.push('/(auth)/verification') },
+        ]
+      );
+    } else if (res?.isDuplicate) {
+      Alert.alert(
+        'Review Already Submitted',
+        res.error || 'You have already submitted a review for this traveler.',
+        [
+          { text: 'Return to Connections', onPress: () => router.back() },
+          { text: 'OK' },
+        ]
+      );
+    } else if (res?.notEligible) {
+      Alert.alert(
+        'Connection Required',
+        res.error || 'You can only review travelers with whom you have an accepted connection.',
+        [
+          { text: 'Return to Connections', onPress: () => router.back() },
+          { text: 'OK' },
+        ]
+      );
     } else {
-      Alert.alert('Error', res.error || 'Failed to submit review.');
+      Alert.alert('Submission Failed', res?.error || 'Failed to submit review.');
     }
   };
 
