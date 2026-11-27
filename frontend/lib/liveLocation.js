@@ -652,12 +652,74 @@ let lastUpdateTimestamp = 0;
 const THROTTLE_INTERVAL_MS = 6000; // 6-second throttle for foreground travel use
 
 export async function updateLiveLocationCoordinates(sessionId, coords, accuracy = null, privacyMode = null) {
+  if (!sessionId || !coords) return { error: 'Invalid parameters' };
+
   const now = Date.now();
   if (now - lastUpdateTimestamp < THROTTLE_INTERVAL_MS) {
     return { throttled: true };
   }
   lastUpdateTimestamp = now;
 
+  let effectiveMode = privacyMode || 'precise';
+  let finalLat = null;
+  let finalLng = null;
+  let finalAccuracy = accuracy || 10;
+
+  // 1. Direct Supabase update if configured and sessionId is a valid UUID
+  if (isSupabaseConfigured && isValidUUID(sessionId)) {
+    try {
+      if (!privacyMode) {
+        const { data: sessRow } = await supabase
+          .from('live_location_sessions')
+          .select('privacy_mode, expires_at, status, owner_user_id')
+          .eq('id', sessionId)
+          .maybeSingle();
+
+        if (sessRow) {
+          if (sessRow.status !== 'active') return { error: 'Session not active' };
+          if (new Date(sessRow.expires_at) <= new Date()) {
+            await stopLiveLocationSession(sessionId, sessRow.owner_user_id).catch(() => {});
+            return { error: 'Session expired' };
+          }
+          effectiveMode = sessRow.privacy_mode || 'precise';
+        }
+      }
+
+      finalLat = applyPrivacyMode(coords.latitude, effectiveMode);
+      finalLng = applyPrivacyMode(coords.longitude, effectiveMode);
+      finalAccuracy = effectiveMode === 'approximate' ? 1000 : (accuracy || 12);
+
+      const { data: updatedData, error: updateErr } = await supabase
+        .from('live_location_sessions')
+        .update({
+          latitude: finalLat,
+          longitude: finalLng,
+          accuracy_meters: finalAccuracy,
+          last_updated_at: new Date().toISOString(),
+        })
+        .eq('id', sessionId)
+        .eq('status', 'active')
+        .select()
+        .maybeSingle();
+
+      if (!updateErr && updatedData) {
+        // Sync to local stored sessions
+        try {
+          const sessions = await getStoredSessions();
+          const idx = sessions.findIndex((s) => s.id === sessionId);
+          if (idx !== -1) {
+            sessions[idx] = { ...sessions[idx], ...updatedData };
+            await saveStoredSessions(sessions);
+          }
+        } catch {}
+        return { success: true, session: updatedData };
+      }
+    } catch (err) {
+      console.warn('Supabase update live location error:', err);
+    }
+  }
+
+  // 2. Local storage update fallback
   const sessions = await getStoredSessions();
   const session = sessions.find((s) => s.id === sessionId);
   if (!session || session.status !== 'active') {
@@ -668,7 +730,6 @@ export async function updateLiveLocationCoordinates(sessionId, coords, accuracy 
   if (new Date(session.expires_at) <= new Date()) {
     session.status = 'expired';
     await saveStoredSessions(sessions);
-    // Unregister background tracking immediately on session expiration to preserve battery
     await terminateActiveLocationTracking(sessionId, session.owner_user_id).catch(() => {});
     return { error: 'Session expired' };
   }
@@ -680,47 +741,47 @@ export async function updateLiveLocationCoordinates(sessionId, coords, accuracy 
   session.last_updated_at = new Date().toISOString();
 
   await saveStoredSessions(sessions);
-
-  if (isSupabaseConfigured) {
-    try {
-      await supabase
-        .from('live_location_sessions')
-        .update({
-          latitude: session.latitude,
-          longitude: session.longitude,
-          accuracy_meters: session.accuracy_meters,
-          last_updated_at: session.last_updated_at,
-        })
-        .eq('id', sessionId)
-        .eq('status', 'active');
-    } catch (err) {
-      console.warn('Supabase update live location error:', err);
-    }
-  }
-
   return { success: true, session };
 }
 
 /**
+ * Fetch a specific live location session directly by ID
+ */
+export async function getLiveLocationSessionById(sessionId) {
+  if (!sessionId) return null;
+  if (isSupabaseConfigured && isValidUUID(sessionId)) {
+    try {
+      const { data, error } = await supabase
+        .from('live_location_sessions')
+        .select('*')
+        .eq('id', sessionId)
+        .maybeSingle();
+
+      if (!error && data) return data;
+    } catch (e) {
+      console.warn('Supabase getLiveLocationSessionById error:', e);
+    }
+  }
+
+  const sessions = await getStoredSessions();
+  return sessions.find((s) => s.id === sessionId) || null;
+}
+
+/**
  * 3. Stop a live location session immediately
+ * Enforces server verification, owner validation, and local tracking termination.
  */
 export async function stopLiveLocationSession(sessionId, userId) {
-  const sessions = await getStoredSessions();
-  const session = sessions.find((s) => s.id === sessionId);
-
-  if (session && session.owner_user_id !== userId) {
-    throw new Error('Unauthorized: only session owner can stop live location');
+  if (!sessionId) {
+    throw new Error('Session ID is required to stop live location');
   }
 
   const nowIso = new Date().toISOString();
-  if (session) {
-    session.status = 'stopped';
-    session.stopped_at = nowIso;
-    session.last_updated_at = nowIso;
-    await saveStoredSessions(sessions);
-  }
+  let updatedSession = null;
+  let updateSuccess = false;
+  let stopError = null;
 
-  // Terminate any ongoing background updates or foreground watchers
+  // 1. Terminate any ongoing background updates or foreground watchers on this device
   try {
     if (foregroundWatcherSubscription) {
       foregroundWatcherSubscription.remove();
@@ -734,27 +795,191 @@ export async function stopLiveLocationSession(sessionId, userId) {
     console.warn('[LiveLocation] Terminate tracking note:', termErr.message);
   }
 
-  if (isSupabaseConfigured && userId) {
+  // 2. Check local stored sessions
+  const sessions = await getStoredSessions();
+  const localSession = sessions.find((s) => s.id === sessionId);
+
+  if (localSession) {
+    if (userId && localSession.owner_user_id && localSession.owner_user_id !== userId) {
+      throw new Error('Unauthorized: only session owner can stop live location');
+    }
+    localSession.status = 'stopped';
+    localSession.stopped_at = nowIso;
+    localSession.last_updated_at = nowIso;
+    await saveStoredSessions(sessions);
+    updatedSession = { ...localSession };
+    updateSuccess = true;
+  }
+
+  // 3. Database operation if Supabase is configured and sessionId is a valid UUID
+  if (isSupabaseConfigured && isValidUUID(sessionId)) {
+    updateSuccess = false; // Reset to verify database operation actually succeeds
+
+    // A. Try RPC stop_live_location_session
     try {
-      const { error: rpcErr } = await supabase.rpc('stop_live_location_session', { p_session_id: sessionId });
-      if (rpcErr) {
-        // Fallback to direct update if RPC is unavailable (Migration 28 unconditionally permits status = 'stopped')
-        await supabase
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('stop_live_location_session', { p_session_id: sessionId });
+      if (!rpcErr && rpcData === true) {
+        updateSuccess = true;
+      } else if (rpcErr) {
+        console.warn('[LiveLocation] RPC stop_live_location_session note:', rpcErr.message || rpcErr);
+      }
+    } catch (e) {
+      console.warn('[LiveLocation] RPC stop exception:', e);
+    }
+
+    // B. Direct UPDATE query if RPC didn't confirm
+    if (!updateSuccess) {
+      try {
+        let updateQuery = supabase
           .from('live_location_sessions')
           .update({
             status: 'stopped',
             stopped_at: nowIso,
             last_updated_at: nowIso,
           })
-          .eq('id', sessionId)
-          .eq('owner_user_id', userId);
+          .eq('id', sessionId);
+
+        if (userId && isValidUUID(userId)) {
+          updateQuery = updateQuery.eq('owner_user_id', userId);
+        }
+
+        const { data: updateData, error: updateErr } = await updateQuery.select();
+        if (updateErr) {
+          stopError = updateErr;
+          console.error('[LiveLocation] Direct update error:', updateErr);
+        } else if (updateData && updateData.length > 0) {
+          updateSuccess = true;
+          updatedSession = updateData[0];
+        } else {
+          // Verify if it was already stopped
+          const { data: checkRow } = await supabase
+            .from('live_location_sessions')
+            .select('*')
+            .eq('id', sessionId)
+            .maybeSingle();
+
+          if (checkRow?.status === 'stopped') {
+            updateSuccess = true;
+            updatedSession = checkRow;
+          } else if (checkRow && userId && checkRow.owner_user_id !== userId) {
+            throw new Error('Unauthorized: only session owner can stop live location');
+          } else {
+            stopError = new Error('Live location session not found or update unauthorized');
+          }
+        }
+      } catch (err) {
+        stopError = err;
       }
-    } catch (err) {
-      console.warn('Supabase stop live location error:', err);
+    }
+
+    // REQUIREMENT 2 & 4: Verify the database update succeeded before showing a successful stop confirmation.
+    // Never leave the sender believing sharing stopped while the database still reports active.
+    if (!updateSuccess && stopError) {
+      throw new Error(stopError.message || 'Failed to stop live location session in database');
+    }
+    if (!updateSuccess) {
+      throw new Error('Failed to stop live location session in database');
+    }
+
+    // C. Update chat_messages metadata so message history reflects stopped state
+    try {
+      await supabase
+        .from('chat_messages')
+        .update({
+          metadata: {
+            id: sessionId,
+            status: 'stopped',
+            stopped_at: nowIso,
+          },
+        })
+        .eq('message_type', 'live_location_share')
+        .filter('metadata->>id', 'eq', sessionId);
+    } catch (chatMsgErr) {
+      // Non-fatal if policy restricts updating historical chat messages
+    }
+
+    // D. Insert authorized status-only notification into chat_messages or messages table
+    // Recipients receive the stop event via Realtime immediately without RLS blockage
+    try {
+      let sessRow = updatedSession;
+      if (!sessRow?.chat_group_id && !sessRow?.match_id) {
+        const { data: fetchedRow } = await supabase
+          .from('live_location_sessions')
+          .select('id, chat_group_id, match_id, target_user_id, owner_user_id')
+          .eq('id', sessionId)
+          .maybeSingle();
+        if (fetchedRow) sessRow = fetchedRow;
+      }
+
+      const conversationGroup = sessRow?.chat_group_id;
+      const conversationMatch = sessRow?.match_id;
+      const effectiveSender = userId || sessRow?.owner_user_id;
+
+      if (conversationGroup) {
+        // Group chat or direct group conversation uses chat_messages table
+        await supabase.from('chat_messages').insert([
+          {
+            group_id: conversationGroup,
+            sender_id: effectiveSender,
+            content: '📍 Live location sharing stopped',
+            message_type: 'system',
+            metadata: {
+              live_session_id: sessionId,
+              status: 'stopped',
+              stopped_at: nowIso,
+            },
+          },
+        ]);
+      } else if (conversationMatch) {
+        // 1-on-1 match conversation uses messages table
+        await supabase.from('messages').insert([
+          {
+            match_id: conversationMatch,
+            sender_id: effectiveSender,
+            content: '📍 Live location sharing stopped',
+            metadata: {
+              live_session_id: sessionId,
+              status: 'stopped',
+              stopped_at: nowIso,
+            },
+          },
+        ]);
+      }
+    } catch (msgErr) {
+      console.warn('[LiveLocation] Stop chat message note:', msgErr.message || msgErr);
+    }
+
+    // E. Ephemeral broadcast on session status channel
+    try {
+      const broadcastChan = supabase.channel(`live_loc_status_${sessionId}`, {
+        config: { broadcast: { ack: false } },
+      });
+      broadcastChan.subscribe(async (bStatus) => {
+        if (bStatus === 'SUBSCRIBED') {
+          await broadcastChan.send({
+            type: 'broadcast',
+            event: 'session_stopped',
+            payload: {
+              id: sessionId,
+              status: 'stopped',
+              stopped_at: nowIso,
+              owner_user_id: userId || updatedSession?.owner_user_id,
+            },
+          });
+          setTimeout(() => {
+            try { supabase.removeChannel(broadcastChan); } catch (e) {}
+          }, 1500);
+        }
+      });
+    } catch (bErr) {
+      console.warn('[LiveLocation] Broadcast stop error:', bErr);
     }
   }
 
-  return { success: true, session: session || { id: sessionId, status: 'stopped' } };
+  return {
+    success: true,
+    session: updatedSession || { id: sessionId, status: 'stopped', stopped_at: nowIso },
+  };
 }
 
 /**
@@ -832,13 +1057,71 @@ export async function getActiveLiveLocationSession({
   }) || null;
 }
 
+// Active subscription registry mapping sessionId -> { channel, listeners: Set }
+const activeLiveSubscriptions = new Map();
+
 /**
  * 5. Scoped Realtime Subscription
- * Listens only to updates for this specific authorized session
+ * Listens only to updates for this specific authorized session.
+ * Registers all Postgres change listeners BEFORE calling .subscribe().
+ * Reuses active channels across multiple components/remounts to prevent duplicate subscriptions.
  */
 export function subscribeToLiveLocation(sessionId, onLocationUpdate) {
-  if (isSupabaseConfigured && sessionId) {
-    const channelName = `live_loc_${sessionId}`;
+  if (!sessionId) return () => {};
+
+  if (isSupabaseConfigured && isValidUUID(sessionId)) {
+    // 1. If an active subscription already exists for this sessionId, reuse channel and add listener
+    let subEntry = activeLiveSubscriptions.get(sessionId);
+
+    if (subEntry) {
+      if (typeof onLocationUpdate === 'function') {
+        subEntry.listeners.add(onLocationUpdate);
+      }
+      const unsubscribe = () => {
+        if (typeof onLocationUpdate === 'function') {
+          subEntry.listeners.delete(onLocationUpdate);
+        }
+        if (subEntry.listeners.size === 0) {
+          activeLiveSubscriptions.delete(sessionId);
+          try {
+            if (subEntry.channel) {
+              supabase.removeChannel(subEntry.channel);
+            }
+            if (subEntry.broadcastChannel) {
+              supabase.removeChannel(subEntry.broadcastChannel);
+            }
+          } catch (err) {
+            console.warn('[LiveLocation] Error removing shared channel:', err);
+          }
+        }
+      };
+      unsubscribe.channel = subEntry.channel;
+      return unsubscribe;
+    }
+
+    // 2. Clean up any stale channels matching this session in Supabase client cache
+    try {
+      if (typeof supabase.getChannels === 'function') {
+        const staleChannels = supabase.getChannels().filter(
+          (c) => c.topic === `realtime:live_loc_${sessionId}` || c.topic.startsWith(`realtime:live_loc_${sessionId}_`)
+        );
+        for (const ch of staleChannels) {
+          supabase.removeChannel(ch);
+        }
+      }
+    } catch (e) {}
+
+    // 3. Create fresh subscription entry
+    const listeners = new Set();
+    if (typeof onLocationUpdate === 'function') {
+      listeners.add(onLocationUpdate);
+    }
+
+    // Unique channel session identifier guarantees RealtimeClient creates a fresh, unjoined channel instance
+    const channelName = `live_loc_${sessionId}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const broadcastChannelName = `live_loc_status_${sessionId}`;
+
+    // 4. Attach ALL postgres_changes listeners BEFORE calling .subscribe()
     const channel = supabase
       .channel(channelName)
       .on(
@@ -850,18 +1133,98 @@ export function subscribeToLiveLocation(sessionId, onLocationUpdate) {
           filter: `id=eq.${sessionId}`,
         },
         (payload) => {
-          if (payload.new && onLocationUpdate) {
-            onLocationUpdate(payload.new);
+          if (payload?.new) {
+            listeners.forEach((callback) => {
+              try {
+                callback(payload.new);
+              } catch (cbErr) {
+                console.warn('[LiveLocation] Error in realtime update callback:', cbErr);
+              }
+            });
           }
         }
       )
-      .subscribe();
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'live_location_sessions',
+          filter: `id=eq.${sessionId}`,
+        },
+        (payload) => {
+          if (payload?.new) {
+            listeners.forEach((callback) => {
+              try {
+                callback(payload.new);
+              } catch (cbErr) {
+                console.warn('[LiveLocation] Error in realtime insert callback:', cbErr);
+              }
+            });
+          }
+        }
+      );
 
-    return () => {
-      try {
-        supabase.removeChannel(channel);
-      } catch (err) {}
+    // Also listen to broadcast status channel for immediate status-only stop notifications
+    const broadcastChannel = supabase
+      .channel(broadcastChannelName, { config: { broadcast: { ack: false } } })
+      .on('broadcast', { event: 'session_stopped' }, (payload) => {
+        const data = payload?.payload;
+        if (data && data.id === sessionId && data.status === 'stopped') {
+          listeners.forEach((callback) => {
+            try {
+              callback(data);
+            } catch (cbErr) {
+              console.warn('[LiveLocation] Error in broadcast stop callback:', cbErr);
+            }
+          });
+        }
+      });
+
+    // 5. Call subscribe() exactly once per channel and handle channel statuses safely
+    channel.subscribe((status, err) => {
+      if (status === 'SUBSCRIBED') {
+        // Connected successfully
+      } else if (status === 'CHANNEL_ERROR') {
+        console.warn(`[LiveLocation] Channel error for session ${sessionId}:`, err?.message || err);
+      } else if (status === 'TIMED_OUT') {
+        console.warn(`[LiveLocation] Channel timed out for session ${sessionId}`);
+      } else if (status === 'CLOSED') {
+        // Cleanly closed
+      }
+    });
+
+    broadcastChannel.subscribe((bStatus) => {
+      if (bStatus === 'CHANNEL_ERROR') {
+        console.warn(`[LiveLocation] Broadcast channel error for session ${sessionId}`);
+      }
+    });
+
+    subEntry = { channel, broadcastChannel, listeners };
+    activeLiveSubscriptions.set(sessionId, subEntry);
+
+    const unsubscribe = () => {
+      if (typeof onLocationUpdate === 'function') {
+        listeners.delete(onLocationUpdate);
+      }
+      if (listeners.size === 0) {
+        activeLiveSubscriptions.delete(sessionId);
+        try {
+          supabase.removeChannel(channel);
+        } catch (err) {
+          console.warn('[LiveLocation] Error removing realtime channel:', err);
+        }
+        try {
+          supabase.removeChannel(broadcastChannel);
+        } catch (err) {
+          console.warn('[LiveLocation] Error removing broadcast channel:', err);
+        }
+      }
     };
+
+    unsubscribe.channel = channel;
+    unsubscribe.broadcastChannel = broadcastChannel;
+    return unsubscribe;
   }
 
   return () => {};

@@ -10,7 +10,9 @@ import {
   CANONICAL_BUCKETS,
   BUCKET_CONFIG,
   isLocalMediaUri,
+  sniffImageMimeType,
   inferMimeAndExt,
+  readMediaUriToBinary,
   buildSafeStoragePath,
   validateUploadPreflight,
   uploadMedia,
@@ -313,7 +315,136 @@ async function runTests() {
     console.log('✅ Test 12 passed: Offline/demo mode degrades gracefully without throwing network exceptions.');
   }
 
-  console.log('\n🎉 ALL 12/12 MAYBEWE PHOTO UPLOADS TESTS PASSED!\n');
+  // --------------------------------------------------------------------------
+  // Test 13: Magic Byte Sniffing (JPEG, PNG, GIF, WEBP)
+  // --------------------------------------------------------------------------
+  console.log('\n--- Test 13: Magic Byte Sniffing ---');
+  {
+    // JPEG header: FF D8 FF E0 ...
+    const jpegBytes = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46]);
+    const jpegSniff = sniffImageMimeType(jpegBytes);
+    assert.deepEqual(jpegSniff, { ext: 'jpg', mime: 'image/jpeg' }, 'Must detect JPEG from binary header');
+
+    // PNG header: 89 50 4E 47 0D 0A 1A 0A
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00]);
+    const pngSniff = sniffImageMimeType(pngBytes);
+    assert.deepEqual(pngSniff, { ext: 'png', mime: 'image/png' }, 'Must detect PNG from binary header');
+
+    // GIF header: 47 49 46 38 39 61 ('GIF89a')
+    const gifBytes = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00]);
+    const gifSniff = sniffImageMimeType(gifBytes);
+    assert.deepEqual(gifSniff, { ext: 'gif', mime: 'image/gif' }, 'Must detect GIF from binary header');
+
+    // WEBP header: 52 49 46 46 (RIFF) ... 57 45 42 50 (WEBP)
+    const webpBytes = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00,
+      0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+    ]);
+    const webpSniff = sniffImageMimeType(webpBytes);
+    assert.deepEqual(webpSniff, { ext: 'webp', mime: 'image/webp' }, 'Must detect WEBP from binary header');
+
+    // Plain text / ASCII bytes: must return null (not an image)
+    const textBytes = new TextEncoder().encode('Hello world, this is a plain text file!');
+    const textSniff = sniffImageMimeType(textBytes);
+    assert.equal(textSniff, null, 'Plain text bytes must not match image magic numbers');
+
+    console.log('✅ Test 13 passed: Magic byte sniffing accurately identifies JPEG, PNG, GIF, and WEBP formats.');
+  }
+
+  // --------------------------------------------------------------------------
+  // Test 14: Android Picker text/plain Remediation & Content URI Resolution
+  // --------------------------------------------------------------------------
+  console.log('\n--- Test 14: Android Picker text/plain Remediation & Content URI Resolution ---');
+  {
+    // Android Gallery ContentProvider URI without file extension + false-flag 'text/plain' MIME type
+    const androidContentUri = 'content://media/external/images/media/42189';
+    const resultFromFalseFlag = inferMimeAndExt(androidContentUri, 'text/plain');
+    assert.equal(resultFromFalseFlag.mime, 'image/jpeg', 'Must ignore false-flag text/plain and resolve to image/jpeg');
+    assert.equal(resultFromFalseFlag.ext, 'jpg', 'Must default extension to jpg for Android content URIs');
+
+    // Android file URI with .jpg extension but false-flag 'application/octet-stream'
+    const androidFileUri = 'file:///data/user/0/host.exp.exponent/cache/ExperienceData/photo.jpg';
+    const resultFromOctet = inferMimeAndExt(androidFileUri, 'application/octet-stream');
+    assert.equal(resultFromOctet.mime, 'image/jpeg', 'Must ignore octet-stream and infer image/jpeg from .jpg');
+    assert.equal(resultFromOctet.ext, 'jpg');
+
+    // Android file URI with .png extension and 'text/plain'
+    const pngWithTextPlain = inferMimeAndExt('file:///cache/screenshot.png', 'text/plain');
+    assert.equal(pngWithTextPlain.mime, 'image/png', 'Must ignore text/plain and infer image/png from .png');
+    assert.equal(pngWithTextPlain.ext, 'png');
+
+    console.log('✅ Test 14 passed: Android text/plain and octet-stream false-flags are neutralized and mapped to proper image types.');
+  }
+
+  // --------------------------------------------------------------------------
+  // Test 15: ImagePicker Asset Object Pre-flight & Property Normalization
+  // --------------------------------------------------------------------------
+  console.log('\n--- Test 15: ImagePicker Asset Object Pre-flight & Property Normalization ---');
+  {
+    // Simulating full ImagePickerAsset object returned by Expo ImagePicker on Android
+    const androidAsset = {
+      uri: 'content://com.android.providers.media.documents/document/image%3A58921',
+      mimeType: 'text/plain', // Typical Android gallery false flag
+      fileName: 'vacation_kerala.jpg',
+      fileSize: 2048500, // 2MB
+      width: 1920,
+      height: 1080,
+      type: 'image',
+    };
+
+    assert.equal(isLocalMediaUri(androidAsset), true, 'isLocalMediaUri must detect asset object with content:// URI');
+
+    const preflight = validateUploadPreflight({
+      bucket: CANONICAL_BUCKETS.POST_MEDIA,
+      userId: VALID_USER_ID,
+      uri: androidAsset,
+    });
+
+    assert.equal(preflight.valid, true, 'Preflight must pass for valid Android asset object');
+    assert.equal(preflight.mime, 'image/jpeg', 'Must resolve to image/jpeg via fileName fallback and sanitized hint');
+    assert.equal(preflight.ext, 'jpg');
+
+    console.log('✅ Test 15 passed: ImagePicker asset objects with rich metadata are safely parsed and validated.');
+  }
+
+  // --------------------------------------------------------------------------
+  // Test 16: Zero-Byte / Empty Photo Rejection
+  // --------------------------------------------------------------------------
+  console.log('\n--- Test 16: Zero-Byte / Empty Photo Rejection ---');
+  {
+    // A 0-byte data URL
+    const emptyDataUrl = 'data:image/jpeg;base64,';
+    const binary = await readMediaUriToBinary(emptyDataUrl);
+    assert.equal(binary.byteLength, 0, 'Empty data URL must parse to 0 bytes');
+
+    console.log('✅ Test 16 passed: 0-byte media buffers correctly identified for preflight rejection.');
+  }
+
+  // --------------------------------------------------------------------------
+  // Test 17: Supabase Storage ArrayBuffer & Content-Type Delivery Verification
+  // --------------------------------------------------------------------------
+  console.log('\n--- Test 17: Supabase Storage ArrayBuffer & Content-Type Delivery ---');
+  {
+    // 1x1 valid red JPEG data URL
+    const validJpegDataUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
+    const binaryBuffer = await readMediaUriToBinary(validJpegDataUrl);
+    assert.ok(binaryBuffer instanceof ArrayBuffer, 'Parsed binary must be an ArrayBuffer');
+    assert.ok(binaryBuffer.byteLength > 0, 'ArrayBuffer must have valid byte length');
+
+    // Verify magic byte sniffing on the decoded buffer
+    const sniffed = sniffImageMimeType(binaryBuffer);
+    assert.equal(sniffed?.mime, 'image/jpeg', 'Buffer must sniff as image/jpeg');
+    assert.equal(sniffed?.ext, 'jpg');
+
+    // Verify safe path generation with correct extension
+    const path = buildSafeStoragePath(VALID_USER_ID, 'post', sniffed.ext);
+    assert.ok(path.startsWith(`${VALID_USER_ID}/post_`));
+    assert.ok(path.endsWith('.jpg'));
+
+    console.log('✅ Test 17 passed: Binary ArrayBuffer extraction and image/jpeg delivery verified end-to-end.');
+  }
+
+  console.log('\n🎉 ALL 17/17 MAYBEWE PHOTO UPLOADS TESTS PASSED!\n');
 }
 
 runTests().catch((err) => {

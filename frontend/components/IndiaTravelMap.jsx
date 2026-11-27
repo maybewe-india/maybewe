@@ -14,11 +14,15 @@ import { useRouter } from 'expo-router';
 import { RADII, SHADOWS, FONTS, PALETTE } from '../lib/theme';
 import { useTheme } from '../lib/themeContext';
 import { INDIA_STATES_DATA } from '../data/indiaDestinations';
+import LiveWeatherBadge from './LiveWeatherBadge';
+import CultureLoreCard from './CultureLoreCard';
+import TravelAdventureQuestModal from './TravelAdventureQuestModal';
+import CurrencyConverterModal from './CurrencyConverterModal';
 
 // Sourced photorealistic orbital night satellite perspective of India
 const REALISTIC_SATELLITE_MAP = require('../assets/images/india_realistic_satellite.png');
 
-const REGION_FILTERS = ['All', 'North', 'South', 'West', 'East', 'Central', 'North-East', 'UTs'];
+const REGION_FILTERS = ['All', 'North', 'South', 'West', 'East', 'Central', 'North-East', 'Islands', 'UTs'];
 
 // Calibrated 2:3 orbital satellite perspective coordinates for all 36 States & UTs
 const STATE_HOTSPOTS = {
@@ -67,16 +71,22 @@ export default function IndiaTravelMap({
 }) {
   const { colors, isDark } = useTheme();
   const router = useRouter();
+  const [internalSelectedState, setInternalSelectedState] = useState(selectedState);
   const [activeRegionFilter, setActiveRegionFilter] = useState('All');
+  const [questModalVisible, setQuestModalVisible] = useState(false);
+  const [currencyModalVisible, setCurrencyModalVisible] = useState(false);
+  const [showCultureLore, setShowCultureLore] = useState(false);
+
+  const effectiveSelectedState = onSelectState ? selectedState : internalSelectedState;
 
   // Match selected state details
   const selectedStateData = useMemo(() => {
     return (
       INDIA_STATES_DATA.find(
-        (s) => s.name.toLowerCase() === selectedState.toLowerCase()
+        (s) => s.name.toLowerCase() === (effectiveSelectedState || '').toLowerCase()
       ) || INDIA_STATES_DATA[0] // Default to Andhra Pradesh
     );
-  }, [selectedState]);
+  }, [effectiveSelectedState]);
 
   // Filtered list of states for horizontal chip picker and hotspot overlay
   const filteredStates = useMemo(() => {
@@ -86,9 +96,10 @@ export default function IndiaTravelMap({
   }, [activeRegionFilter]);
 
   const isUserInSelectedState =
-    userState && userState.toLowerCase().includes(selectedState.toLowerCase());
+    userState && userState.toLowerCase().includes((effectiveSelectedState || '').toLowerCase());
 
   const handleStateClick = (stateName) => {
+    setInternalSelectedState(stateName);
     if (onSelectState) {
       onSelectState(stateName);
     }
@@ -213,7 +224,7 @@ export default function IndiaTravelMap({
             const coords = STATE_HOTSPOTS[stateItem.name];
             if (!coords) return null;
 
-            const isSelected = stateItem.name.toLowerCase() === selectedState.toLowerCase();
+            const isSelected = stateItem.name.toLowerCase() === (effectiveSelectedState || '').toLowerCase();
             const isUserLoc = userState && userState.toLowerCase().includes(stateItem.name.toLowerCase());
 
             if (isSelected) {
@@ -313,18 +324,89 @@ export default function IndiaTravelMap({
           {selectedStateData.description}
         </Text>
 
-        {/* Action Button: Explore Destinations in this state */}
-        <TouchableOpacity
-          onPress={handleExploreStateDestinations}
-          {...(Platform.OS === 'web' ? { onClick: handleExploreStateDestinations } : {})}
-          style={[styles.exploreStateBtn, { backgroundColor: colors.surface, borderColor: colors.cardBorder }]}
-          activeOpacity={0.8}
-        >
-          <Text style={[styles.exploreStateBtnText, { color: colors.primary }]}>
-            Explore {selectedStateData.name} Destinations
-          </Text>
-          <Ionicons name="arrow-forward" size={14} color={colors.primary} />
-        </TouchableOpacity>
+        {/* Live Weather Intel for State Hub */}
+        <View style={{ marginVertical: 8 }}>
+          <LiveWeatherBadge
+            placeName={selectedStateData.capital || selectedStateData.name}
+            stateName={selectedStateData.name}
+            compact={true}
+          />
+        </View>
+
+        {/* Action Controls: Explore, Quests, Lore, & Budget Splitter */}
+        <View style={styles.actionBtnGrid}>
+          <TouchableOpacity
+            onPress={handleExploreStateDestinations}
+            {...(Platform.OS === 'web' ? { onClick: handleExploreStateDestinations } : {})}
+            style={[styles.exploreStateBtn, { backgroundColor: colors.surface, borderColor: colors.cardBorder, flex: 1.2 }]}
+            activeOpacity={0.8}
+          >
+            <Text style={[styles.exploreStateBtnText, { color: colors.primary }]}>
+              Explore Destinations
+            </Text>
+            <Ionicons name="arrow-forward" size={14} color={colors.primary} />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => setQuestModalVisible(true)}
+            {...(Platform.OS === 'web' ? { onClick: () => setQuestModalVisible(true) } : {})}
+            style={[styles.actionChipBtn, { backgroundColor: colors.surface, borderColor: colors.cardBorder }]}
+            activeOpacity={0.8}
+            accessibilityLabel={`Quests in ${selectedStateData.name}`}
+          >
+            <Ionicons name="compass" size={14} color={colors.primary} />
+            <Text style={[styles.actionChipBtnText, { color: colors.textPrimary }]}>Quests</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => setShowCultureLore(!showCultureLore)}
+            {...(Platform.OS === 'web' ? { onClick: () => setShowCultureLore(!showCultureLore) } : {})}
+            style={[
+              styles.actionChipBtn,
+              {
+                backgroundColor: showCultureLore ? colors.primary : colors.surface,
+                borderColor: showCultureLore ? colors.primary : colors.cardBorder,
+              },
+            ]}
+            activeOpacity={0.8}
+            accessibilityLabel="Toggle cultural lore"
+          >
+            <Ionicons
+              name="book-outline"
+              size={14}
+              color={showCultureLore ? (colors.buttonText || '#FFFFFF') : colors.primary}
+            />
+            <Text
+              style={[
+                styles.actionChipBtnText,
+                { color: showCultureLore ? (colors.buttonText || '#FFFFFF') : colors.textPrimary },
+              ]}
+            >
+              Lore
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => setCurrencyModalVisible(true)}
+            {...(Platform.OS === 'web' ? { onClick: () => setCurrencyModalVisible(true) } : {})}
+            style={[styles.actionChipBtn, { backgroundColor: colors.surface, borderColor: colors.cardBorder }]}
+            activeOpacity={0.8}
+            accessibilityLabel="Currency converter and splitter"
+          >
+            <Ionicons name="calculator-outline" size={14} color={colors.primary} />
+            <Text style={[styles.actionChipBtnText, { color: colors.textPrimary }]}>Splitter</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* Collapsible Cultural Lore Card */}
+        {showCultureLore && (
+          <View style={{ marginTop: 12 }}>
+            <CultureLoreCard
+              placeName={selectedStateData.capital || selectedStateData.name}
+              stateName={selectedStateData.name}
+            />
+          </View>
+        )}
       </View>
 
       {/* State Quick-Picker (All 36 States & UTs in view) */}
@@ -340,7 +422,7 @@ export default function IndiaTravelMap({
         contentContainerStyle={styles.stateChipsScroll}
       >
         {filteredStates.map((stateItem) => {
-          const isSelected = stateItem.name.toLowerCase() === selectedState.toLowerCase();
+          const isSelected = stateItem.name.toLowerCase() === (effectiveSelectedState || '').toLowerCase();
           const isUserLoc = userState && userState.toLowerCase().includes(stateItem.name.toLowerCase());
 
           return (
@@ -388,6 +470,20 @@ export default function IndiaTravelMap({
           );
         })}
       </ScrollView>
+
+      {/* State Adventure Quests Modal */}
+      <TravelAdventureQuestModal
+        visible={questModalVisible}
+        destinationName={selectedStateData.name}
+        onClose={() => setQuestModalVisible(false)}
+      />
+
+      {/* Currency Converter & Expense Splitter Modal */}
+      <CurrencyConverterModal
+        visible={currencyModalVisible}
+        onClose={() => setCurrencyModalVisible(false)}
+        initialAmountINR={2000}
+      />
     </View>
   );
 }
@@ -748,6 +844,27 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.bold,
     fontSize: 12,
     fontWeight: '700',
+  },
+  actionBtnGrid: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 6,
+    flexWrap: 'wrap',
+  },
+  actionChipBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 8,
+    paddingHorizontal: 11,
+    borderRadius: RADII.xl,
+    borderWidth: 1,
+  },
+  actionChipBtnText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 11,
+    fontWeight: '600',
   },
 
   // State Chips Scroll

@@ -240,14 +240,65 @@ export async function sendMessage({
   return { success: true, data: newMsg, isDemo: true };
 }
 
+// Global registry for active match subscriptions to prevent duplicate channels and callback-after-subscribe errors
+const activeMatchSubscriptions = new Map();
+
 /**
- * Subscribes to realtime messages for a match
- * Returns an unsubscribe function to clean up listeners on unmount
+ * Subscribes to realtime messages for a match.
+ * Fixes Supabase Realtime channel lifecycle:
+ * 1. Guarantees all postgres_changes listeners are attached BEFORE calling .subscribe().
+ * 2. Reuses active subscription channels across React effect re-renders without duplicate listeners.
+ * 3. Uses uniquely identifiable session channels to prevent collisions with lingering/unsubscribing channels.
+ * 4. Cleans up and unsubscribes channels properly when all listeners unmount.
  */
 export function subscribeToMessages(matchId, onNewMessage) {
-  if (isSupabaseConfigured && matchId && isValidUUID(matchId)) {
+  if (!matchId) return () => {};
+
+  if (isSupabaseConfigured && isValidUUID(matchId)) {
+    // 1. If an active subscription already exists for this matchId, register listener and reuse channel
+    let subEntry = activeMatchSubscriptions.get(matchId);
+
+    if (subEntry) {
+      if (onNewMessage) {
+        subEntry.listeners.add(onNewMessage);
+      }
+      return () => {
+        if (onNewMessage) {
+          subEntry.listeners.delete(onNewMessage);
+        }
+        if (subEntry.listeners.size === 0) {
+          activeMatchSubscriptions.delete(matchId);
+          try {
+            supabase.removeChannel(subEntry.channel);
+          } catch (err) {
+            console.warn('Error removing realtime channel:', err);
+          }
+        }
+      };
+    }
+
+    // 2. Safely clean up any stale/lingering channels for this matchId in Supabase client cache
+    try {
+      const existingChannels = supabase.getChannels().filter(
+        (c) => c.topic === `realtime:chat_${matchId}` || c.topic.startsWith(`realtime:chat_${matchId}_`)
+      );
+      for (const ch of existingChannels) {
+        supabase.removeChannel(ch);
+      }
+    } catch (e) {}
+
+    // 3. Create fresh subscription entry
+    const listeners = new Set();
+    if (onNewMessage) {
+      listeners.add(onNewMessage);
+    }
+
+    // Unique channel session identifier guarantees RealtimeClient creates a fresh, unjoined channel instance
+    const channelName = `chat_${matchId}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    // Attach all postgres_changes listeners BEFORE calling .subscribe()
     const channel = supabase
-      .channel(`chat_${matchId}`)
+      .channel(channelName)
       .on(
         'postgres_changes',
         {
@@ -257,20 +308,43 @@ export function subscribeToMessages(matchId, onNewMessage) {
           filter: `match_id=eq.${matchId}`,
         },
         (payload) => {
-          if (payload.new && onNewMessage) {
+          if (payload?.new) {
             const enriched = {
               ...payload.new,
               attachment_url: payload.new.attachment_url || payload.new.media_url || null,
               media_url: payload.new.media_url || payload.new.attachment_url || null,
             };
-            onNewMessage(enriched);
+            listeners.forEach((callback) => {
+              try {
+                callback(enriched);
+              } catch (cbErr) {
+                console.warn('Error in realtime message callback:', cbErr);
+              }
+            });
           }
         }
       )
-      .subscribe();
+      .subscribe((status, err) => {
+        if (err) {
+          console.warn(`Supabase Realtime subscription error for match ${matchId}:`, err);
+        }
+      });
+
+    subEntry = { channel, listeners };
+    activeMatchSubscriptions.set(matchId, subEntry);
 
     return () => {
-      supabase.removeChannel(channel);
+      if (onNewMessage) {
+        listeners.delete(onNewMessage);
+      }
+      if (listeners.size === 0) {
+        activeMatchSubscriptions.delete(matchId);
+        try {
+          supabase.removeChannel(channel);
+        } catch (err) {
+          console.warn('Error removing realtime channel on unmount:', err);
+        }
+      }
     };
   }
 

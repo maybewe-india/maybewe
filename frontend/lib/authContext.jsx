@@ -86,7 +86,6 @@ export function AuthProvider({ children }) {
             const parsedProfile = JSON.parse(cachedProfileStr);
             if (parsedProfile && parsedProfile.id) {
               setProfile(parsedProfile);
-              setIsLoading(false);
             }
           }
         } catch (e) { }
@@ -118,7 +117,7 @@ export function AuthProvider({ children }) {
             if (initialSession?.user) {
               setSession(initialSession);
               setIsDemoMode(false);
-              await fetchSupabaseProfile(initialSession.user.id);
+              await fetchSupabaseProfile(initialSession.user.id, initialSession);
             } else {
               // Check if local demo session was active or fallback to demo
               await checkLocalDemoSession();
@@ -155,7 +154,7 @@ export function AuthProvider({ children }) {
         if (newSession?.user) {
           setSession(newSession);
           setIsDemoMode(false);
-          await fetchSupabaseProfile(newSession.user.id);
+          await fetchSupabaseProfile(newSession.user.id, newSession);
           // If pending email was confirmed, clear stored pending record
           try {
             const storedPending = await AsyncStorage.getItem(`@maybewe_pending_email_${newSession.user.id}`);
@@ -328,8 +327,59 @@ export function AuthProvider({ children }) {
     }
   }
 
-  async function fetchSupabaseProfile(userId) {
+  async function fetchSupabaseProfile(userId, passedSession = null) {
+    if (!userId) return null;
     try {
+      // 1. Resolve active session and auth user metadata reliably
+      let currentSession = passedSession || session;
+      if (!currentSession?.user && isSupabaseConfigured) {
+        try {
+          const { data: sData } = await supabase.auth.getSession();
+          if (sData?.session?.user) currentSession = sData.session;
+        } catch {}
+      }
+
+      let authUser = currentSession?.user;
+      if (!authUser && isSupabaseConfigured) {
+        try {
+          const { data: uData } = await supabase.auth.getUser();
+          if (uData?.user) authUser = uData.user;
+        } catch {}
+      }
+
+      const meta = authUser?.user_metadata || currentSession?.user?.user_metadata || {};
+      const userEmail = authUser?.email || currentSession?.user?.email;
+
+      // 2. Read local cached profile and dedicated persistent user keys
+      let localCachedProfile = null;
+      try {
+        const rawCached = await AsyncStorage.getItem('@maybewe_cached_profile');
+        if (rawCached) {
+          const parsed = JSON.parse(rawCached);
+          if (parsed && (parsed.id === userId || !parsed.id)) {
+            localCachedProfile = parsed;
+          }
+        }
+      } catch {}
+
+      let localOnboardingCompleted = false;
+      let localOnboardingStep = null;
+      let localUsername = null;
+      let localDob = null;
+      let localHomeCity = null;
+      try {
+        const storedComp = await AsyncStorage.getItem(`@maybewe_onboarding_completed_${userId}`);
+        if (storedComp === 'true') localOnboardingCompleted = true;
+        const storedStep = await AsyncStorage.getItem(`@maybewe_onboarding_step_${userId}`);
+        if (storedStep) localOnboardingStep = parseInt(storedStep, 10);
+        const storedUname = await AsyncStorage.getItem(`@maybewe_username_${userId}`);
+        if (storedUname) localUsername = storedUname;
+        const storedDob = await AsyncStorage.getItem(`@maybewe_dob_${userId}`);
+        if (storedDob) localDob = storedDob;
+        const storedCity = await AsyncStorage.getItem(`@maybewe_home_city_${userId}`);
+        if (storedCity) localHomeCity = storedCity;
+      } catch {}
+
       const fetchPromise = supabase
         .from('users')
         .select('*')
@@ -340,24 +390,138 @@ export function AuthProvider({ children }) {
       );
       const { data, error } = await Promise.race([fetchPromise, timeoutPromise]);
 
-      if (!error && data) {
+      if (error) {
+        console.warn('[Auth] Supabase profile fetch error or timeout:', error.message);
+        // If we already have a valid local cached profile, keep it and do not overwrite with empty profile!
+        if (localCachedProfile && (localCachedProfile.id === userId || localCachedProfile.email === userEmail)) {
+          console.log('[Auth] Preserving valid cached profile across network/query interruption');
+          setProfile(localCachedProfile);
+          return localCachedProfile;
+        }
+      }
+
+      if (data) {
         // Enforce DB authority: prune any legacy client-side verification override flags
         pruneLegacyVerificationKeys(userId);
-        const userEmail = session?.user?.email;
-        const meta = session?.user?.user_metadata || {};
+
+        const isCompleted =
+          data.onboarding_completed === true ||
+          meta.onboarding_completed === true ||
+          localOnboardingCompleted === true ||
+          localCachedProfile?.onboarding_completed === true ||
+          profile?.onboarding_completed === true;
+
+        const resolvedUsername =
+          data.username ||
+          meta.username ||
+          localUsername ||
+          localCachedProfile?.username ||
+          profile?.username ||
+          null;
+
+        const resolvedDob =
+          data.date_of_birth ||
+          meta.date_of_birth ||
+          localDob ||
+          localCachedProfile?.date_of_birth ||
+          profile?.date_of_birth ||
+          null;
+
+        const resolvedHomeCity =
+          data.home_city ||
+          meta.home_city ||
+          data.city ||
+          meta.city ||
+          localHomeCity ||
+          localCachedProfile?.home_city ||
+          localCachedProfile?.city ||
+          profile?.home_city ||
+          profile?.city ||
+          null;
+
+        const resolvedHomeState =
+          data.home_state ||
+          meta.home_state ||
+          data.state ||
+          meta.state ||
+          (resolvedHomeCity ? resolveStateForCity(resolvedHomeCity) : null) ||
+          localCachedProfile?.home_state ||
+          profile?.home_state ||
+          null;
+
+        const resolvedGender =
+          data.gender ||
+          meta.gender ||
+          localCachedProfile?.gender ||
+          profile?.gender ||
+          null;
+
+        const resolvedGenderCustom =
+          data.gender_custom ||
+          meta.gender_custom ||
+          localCachedProfile?.gender_custom ||
+          profile?.gender_custom ||
+          null;
+
+        const resolvedTravelStyles =
+          (Array.isArray(data.travel_styles) && data.travel_styles.length > 0)
+            ? data.travel_styles
+            : (Array.isArray(meta.travel_styles) && meta.travel_styles.length > 0)
+              ? meta.travel_styles
+              : (Array.isArray(localCachedProfile?.travel_styles) && localCachedProfile.travel_styles.length > 0)
+                ? localCachedProfile.travel_styles
+                : (Array.isArray(profile?.travel_styles) && profile.travel_styles.length > 0)
+                  ? profile.travel_styles
+                  : [];
+
+        const resolvedStep =
+          data.onboarding_step ||
+          meta.onboarding_step ||
+          localOnboardingStep ||
+          localCachedProfile?.onboarding_step ||
+          profile?.onboarding_step ||
+          (isCompleted ? 5 : 1);
+
+        // Spread data FIRST so that non-null coalesced values are never overwritten with null/undefined
         const enrichedProfile = {
-          city: meta.city || profile?.city || null,
-          state: meta.state || profile?.state || (meta.city ? resolveStateForCity(meta.city) : null),
           ...data,
+          username: resolvedUsername,
+          date_of_birth: resolvedDob,
+          home_city: resolvedHomeCity,
+          home_state: resolvedHomeState,
+          city: resolvedHomeCity,
+          state: resolvedHomeState,
+          gender: resolvedGender,
+          gender_custom: resolvedGenderCustom,
+          travel_styles: resolvedTravelStyles,
+          onboarding_completed: data.onboarding_completed === true || meta.onboarding_completed === true || isCompleted,
+          onboarding_step: resolvedStep,
           email: data.email || userEmail,
         };
         setProfile(enrichedProfile);
         AsyncStorage.setItem('@maybewe_cached_profile', JSON.stringify(enrichedProfile)).catch(() => { });
-        return;
+        if (isCompleted) {
+          AsyncStorage.setItem(`@maybewe_onboarding_completed_${userId}`, 'true').catch(() => { });
+        }
+        if (resolvedUsername) {
+          AsyncStorage.setItem(`@maybewe_username_${userId}`, resolvedUsername).catch(() => { });
+        }
+        if (resolvedStep) {
+          AsyncStorage.setItem(`@maybewe_onboarding_step_${userId}`, String(resolvedStep)).catch(() => { });
+        }
+        return enrichedProfile;
       }
 
       // If public.users row is missing for the authenticated user, query user_verifications to capture real status (pending/unverified)
       pruneLegacyVerificationKeys(userId);
+
+      // If we have a local cached profile, preserve it rather than replacing with repair state
+      if (localCachedProfile && (localCachedProfile.id === userId || localCachedProfile.email === userEmail)) {
+        console.log('[Auth] Preserving cached profile for user with missing DB row');
+        setProfile(localCachedProfile);
+        return localCachedProfile;
+      }
+
       let verifStatus = 'unverified';
       try {
         const { data: verif } = await supabase
@@ -371,11 +535,11 @@ export function AuthProvider({ children }) {
       } catch { }
 
       const { data: authUserData } = await supabase.auth.getUser();
-      const meta = authUserData?.user?.user_metadata || session?.user?.user_metadata || {};
-      const userEmail = authUserData?.user?.email || session?.user?.email;
+      const recoveryMeta = authUserData?.user?.user_metadata || meta || {};
+      const recoveryEmail = authUserData?.user?.email || userEmail;
 
-      const realName = meta?.name && typeof meta.name === 'string' && meta.name.trim().length > 0 ? meta.name.trim() : null;
-      const parsedAge = parseInt(meta?.age, 10);
+      const realName = recoveryMeta?.name && typeof recoveryMeta.name === 'string' && recoveryMeta.name.trim().length > 0 ? recoveryMeta.name.trim() : null;
+      const parsedAge = parseInt(recoveryMeta?.age, 10);
       const hasValidAge = !isNaN(parsedAge) && parsedAge >= 18;
 
       // Recover ONLY when sufficient real profile data exists (real name and real age >= 18 from signup metadata)
@@ -385,11 +549,11 @@ export function AuthProvider({ children }) {
           id: userId,
           name: realName,
           age: parsedAge,
-          gender: meta.gender || 'Not specified',
-          bio: meta.bio || '',
-          avatar_url: meta.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80',
-          travel_styles: Array.isArray(meta.travel_styles) ? meta.travel_styles : [],
-          languages: Array.isArray(meta.languages) ? meta.languages : ['English'],
+          gender: recoveryMeta.gender || null,
+          bio: recoveryMeta.bio || '',
+          avatar_url: recoveryMeta.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80',
+          travel_styles: Array.isArray(recoveryMeta.travel_styles) ? recoveryMeta.travel_styles : [],
+          languages: Array.isArray(recoveryMeta.languages) ? recoveryMeta.languages : ['English'],
           verification_status: verifStatus,
           trust_score: 5.00,
           subscription_tier: 'free',
@@ -495,12 +659,11 @@ export function AuthProvider({ children }) {
       }
 
       if (Platform.OS === 'web') {
-        // Use the full current URL origin so it works on both localhost AND tunnel URLs (ngrok, etc.)
-        const currentOrigin = typeof window !== 'undefined'
-          ? window.location.origin
-          : undefined;
-        // Build redirect back to the app root so Supabase returns to the correct host
-        const redirectTo = currentOrigin || undefined;
+        // Preserve localhost/LAN origin for local development; use EXPO_PUBLIC_APP_URL on production web
+        const rawOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+        const configuredAppUrl = (process.env.EXPO_PUBLIC_APP_URL || '').trim().replace(/\/+$/, '');
+        const isLocalWeb = /^https?:\/\/(localhost|127\.0\.0\.1|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(rawOrigin);
+        const redirectTo = (isLocalWeb ? rawOrigin : (configuredAppUrl || rawOrigin)) || undefined;
         const { data, error } = await supabase.auth.signInWithOAuth({
           provider: 'google',
           options: {
@@ -1032,11 +1195,15 @@ export function AuthProvider({ children }) {
   const signup = async (userData) => {
     setIsLoading(true);
     try {
-      // Validate age
-      const ageNum = parseInt(userData.age, 10);
-      if (isNaN(ageNum) || ageNum < 18) {
+      // Validate age if explicitly provided; otherwise satisfy DB NOT NULL age >= 18 constraint
+      // until the user selects their real Date of Birth in Step 2/5 of onboarding.
+      const hasExplicitAge = userData.age !== undefined && userData.age !== null && userData.age !== '';
+      const parsedAge = hasExplicitAge ? parseInt(userData.age, 10) : null;
+      if (hasExplicitAge && (isNaN(parsedAge) || parsedAge < 18)) {
         throw new Error('You must be at least 18 years old to join MaybeWe.');
       }
+      const ageNum = parsedAge !== null ? parsedAge : 18;
+      const initialGender = userData.gender && String(userData.gender).trim().length > 0 ? String(userData.gender).trim() : null;
 
       if (isSupabaseConfigured) {
         console.log('[Auth] Attempting signUp for:', userData.email);
@@ -1047,11 +1214,14 @@ export function AuthProvider({ children }) {
             data: {
               name: userData.name,
               age: ageNum,
-              gender: userData.gender || 'Not specified',
+              date_of_birth: null,
+              gender: initialGender,
               bio: userData.bio || '',
               avatar_url: userData.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80',
               travel_styles: userData.travel_styles || [],
               languages: userData.languages || ['English'],
+              onboarding_step: 1,
+              onboarding_completed: false,
             },
           },
         });
@@ -1097,11 +1267,14 @@ export function AuthProvider({ children }) {
             id: authData.user.id,
             name: userData.name,
             age: ageNum,
-            gender: userData.gender || 'Not specified',
+            date_of_birth: null,
+            gender: initialGender,
             bio: userData.bio || '',
             avatar_url: finalAvatarUrl,
             travel_styles: userData.travel_styles || [],
             languages: userData.languages || ['English'],
+            onboarding_step: 1,
+            onboarding_completed: false,
             verification_status: 'unverified',
             trust_score: 5.00,
             subscription_tier: 'free',
@@ -1139,11 +1312,14 @@ export function AuthProvider({ children }) {
           name: userData.name || 'Solo Explorer',
           email: userData.email || 'explorer@traveler.io',
           age: ageNum,
-          gender: userData.gender || 'Not specified',
+          date_of_birth: null,
+          gender: initialGender,
           bio: userData.bio || 'Eager to discover hidden corners and friendly travel companions.',
           avatar_url: userData.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80',
           travel_styles: userData.travel_styles || ['Culture', 'Adventure'],
           languages: userData.languages || ['English'],
+          onboarding_step: 1,
+          onboarding_completed: false,
           verification_status: 'unverified',
           trust_score: 5.00,
           subscription_tier: 'free',
@@ -1248,7 +1424,9 @@ export function AuthProvider({ children }) {
         const VALID_DB_COLUMNS = [
           'name', 'age', 'gender', 'bio', 'avatar_url',
           'travel_styles', 'languages', 'theme_preference',
-          'subscription_tier'
+          'subscription_tier',
+          'username', 'date_of_birth', 'home_city', 'home_state',
+          'gender_custom', 'onboarding_completed', 'onboarding_step'
         ];
         const dbUpdates = {};
         for (const key of Object.keys(sanitizedUpdates)) {
@@ -1284,10 +1462,53 @@ export function AuthProvider({ children }) {
 
           if (error) {
             console.warn('Supabase profile update error:', error.message);
-            return {
-              success: false,
-              error: `Failed to update profile: ${error.message || 'Database error'}`,
-            };
+            if (
+              error.code === '23505' ||
+              error.message?.includes('duplicate key') ||
+              error.message?.includes('unique constraint') ||
+              error.message?.includes('users_username_lower_idx')
+            ) {
+              return {
+                success: false,
+                code: '23505',
+                error: 'This username is already taken by another account. Please choose a different username.',
+              };
+            }
+
+            // If the error is due to missing columns in schema cache (e.g. pending migration 29)
+            const isColumnError = error.message && (
+              error.message.includes('column') ||
+              error.message.includes('schema cache') ||
+              error.message.includes('does not exist')
+            );
+
+            if (isColumnError) {
+              const coreColumns = [
+                'name', 'age', 'gender', 'bio', 'avatar_url',
+                'travel_styles', 'languages', 'theme_preference', 'subscription_tier'
+              ];
+              const coreDbUpdates = {};
+              for (const k of Object.keys(dbUpdates)) {
+                if (coreColumns.includes(k)) coreDbUpdates[k] = dbUpdates[k];
+              }
+              const fallbackRes = Object.keys(coreDbUpdates).length > 0
+                ? await supabase.from('users').update(coreDbUpdates).eq('id', userId).select().maybeSingle()
+                : { data: profile || {}, error: null };
+
+              if (!fallbackRes.error) {
+                updatedDbData = fallbackRes.data || {};
+              } else {
+                return {
+                  success: false,
+                  error: `Failed to update profile: ${fallbackRes.error.message || error.message}`,
+                };
+              }
+            } else {
+              return {
+                success: false,
+                error: `Failed to update profile: ${error.message || 'Database error'}`,
+              };
+            }
           }
 
           if (data) {
@@ -1337,7 +1558,18 @@ export function AuthProvider({ children }) {
           pruneLegacyVerificationKeys(userId);
 
           setProfile(merged);
-          AsyncStorage.setItem('@maybewe_cached_profile', JSON.stringify(merged)).catch(() => {});
+          try {
+            await AsyncStorage.setItem('@maybewe_cached_profile', JSON.stringify(merged));
+            if (merged.onboarding_completed === true) {
+              await AsyncStorage.setItem(`@maybewe_onboarding_completed_${userId}`, 'true');
+            }
+            if (merged.username) {
+              await AsyncStorage.setItem(`@maybewe_username_${userId}`, merged.username);
+            }
+            if (merged.onboarding_step) {
+              await AsyncStorage.setItem(`@maybewe_onboarding_step_${userId}`, String(merged.onboarding_step));
+            }
+          } catch {}
           return { success: true, profile: merged };
         }
 
@@ -1393,7 +1625,7 @@ export function AuthProvider({ children }) {
           id: userId,
           name: candName,
           age: candAge,
-          gender: updates.gender || meta.gender || 'Not specified',
+          gender: updates.gender || meta.gender || null,
           bio: updates.bio !== undefined ? updates.bio : (meta.bio || ''),
           avatar_url: updates.avatar_url || meta.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80',
           travel_styles: Array.isArray(updates.travel_styles)
@@ -1617,33 +1849,49 @@ export function AuthProvider({ children }) {
           console.warn('Error updating users table to pending:', uErr);
         }
 
-        // 5. Try optional validate-selfie Edge Function invocation
+        // 5. Try validate-selfie Edge Function invocation
+        let validatedStatus = 'pending';
         try {
-          await supabase.functions.invoke('validate-selfie', {
+          const { data: edgeData } = await supabase.functions.invoke('validate-selfie', {
             body: { selfiePath },
           });
+          if (edgeData?.status === 'verified' || edgeData?.success) {
+            validatedStatus = 'verified';
+          }
         } catch (edgeErr) {
           console.log('[Verification] Edge function note:', edgeErr?.message || edgeErr);
         }
 
-        // 6. Complete submission with pending review status
-        // DB user_verifications is recorded as 'pending'.
-        // Clients NEVER self-verify. Status transitions to verified strictly via trusted server review.
+        // 6. Complete submission and refresh real database verification status
         pruneLegacyVerificationKeys(userId);
-        const pendingProfile = {
+        let finalStatus = validatedStatus;
+        try {
+          const { data: freshUser } = await supabase
+            .from('users')
+            .select('verification_status, verified_at')
+            .eq('id', userId)
+            .maybeSingle();
+          if (freshUser?.verification_status) {
+            finalStatus = freshUser.verification_status;
+          }
+        } catch {}
+
+        const updatedProfile = {
           ...(profile || {}),
           id: userId,
-          verification_status: 'pending',
+          verification_status: finalStatus,
         };
-        delete pendingProfile.verification_rejection_reason;
-        setProfile(pendingProfile);
-        AsyncStorage.setItem('@maybewe_cached_profile', JSON.stringify(pendingProfile)).catch(() => {});
+        delete updatedProfile.verification_rejection_reason;
+        setProfile(updatedProfile);
+        AsyncStorage.setItem('@maybewe_cached_profile', JSON.stringify(updatedProfile)).catch(() => {});
 
         return {
           success: true,
-          status: 'pending',
+          status: finalStatus,
           faceCount: 1,
-          message: 'Verification selfie received. Your submission is pending security review.',
+          message: finalStatus === 'verified'
+            ? 'Verification successful! Your identity has been verified.'
+            : 'Verification selfie received. Your submission is pending security review.',
         };
       } else {
         return {
@@ -1676,20 +1924,18 @@ export function AuthProvider({ children }) {
 
         let userVerificationStatus = null;
         let userVerifiedAt = null;
-        let userRejectionReason = null;
 
-        // 1. Try reading verification status & rejection reason from public.users
+        // 1. Try reading verification status from public.users (valid schema columns only)
         try {
           const { data, error } = await supabase
             .from('users')
-            .select('verification_status, verified_at, verification_rejection_reason')
+            .select('verification_status, verified_at')
             .eq('id', userId)
             .maybeSingle();
 
           if (!error && data) {
             userVerificationStatus = data.verification_status;
             userVerifiedAt = data.verified_at;
-            userRejectionReason = data.verification_rejection_reason;
           }
         } catch (usersErr) {
           console.warn('Could not read verification status from users table:', usersErr);

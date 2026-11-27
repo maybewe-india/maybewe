@@ -378,13 +378,17 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: 'rgba(23, 24, 23, 0.7)',
     justifyContent: 'flex-end',
+    alignItems: 'center',
   },
   modalSheet: {
     maxHeight: '92%',
+    maxWidth: 480,
+    width: '100%',
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
     borderWidth: 1,
     overflow: 'hidden',
+    alignSelf: 'center',
   },
   headerRow: {
     flexDirection: 'row',

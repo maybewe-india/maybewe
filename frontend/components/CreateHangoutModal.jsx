@@ -1,4 +1,11 @@
-import React, { useState, useEffect } from 'react';
+// ============================================================================
+// MAYBEWE CREATE HANGOUT MODAL (frontend/components/CreateHangoutModal.jsx)
+// Premium, clean, minimal mobile UI for hosting genuine travel meetups.
+// Real location picker (curated landmarks/cafes + geocoding + GPS).
+// Zero fake companion presets. Honest traveler social system.
+// ============================================================================
+
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -7,40 +14,36 @@ import {
   ScrollView,
   TouchableOpacity,
   TextInput,
-  Image,
   Dimensions,
   Platform,
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useTheme } from '../lib/themeContext.jsx';
-import { COLORS, RADII, SHADOWS, FONTS } from '../lib/theme.js';
-import { createHangout, getSmartHangoutSuggestions } from '../lib/hangouts.js';
-import { INDIA_DESTINATIONS } from '../lib/indiaData.js';
+import { FONTS } from '../lib/theme';
+import { createHangout } from '../lib/hangouts';
+import { searchLocations, getCurrentDeviceLocation } from '../lib/locationPickerService';
+import { useAuth } from '../lib/authContext';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 
-const DESTINATION_NAMES = [
-  'Goa',
-  'Jaipur',
-  'Udaipur',
-  'Kashmir',
-  'Manali',
-  'Kerala',
-  'Ladakh',
-  'Varanasi',
-  'Andaman',
+const DATE_PRESETS = [
+  { label: 'Today', value: 'Today' },
+  { label: 'Tomorrow', value: 'Tomorrow' },
+  { label: 'This Weekend', value: 'This Weekend' },
 ];
 
-const COMPANIONS_PRESET = [
-  { id: 'user-demo-arjun', name: 'Arjun Mehta', avatar_url: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500&auto=format&fit=crop&q=80', city: 'Mumbai' },
-  { id: 'user-demo-rohan', name: 'Rohan Verma', avatar_url: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=500&auto=format&fit=crop&q=80', city: 'Delhi' },
-  { id: 'user-demo-meera', name: 'Meera Patel', avatar_url: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=500&auto=format&fit=crop&q=80', city: 'Ahmedabad' },
-  { id: 'user-demo-ananya', name: 'Ananya Roy', avatar_url: 'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=500&auto=format&fit=crop&q=80', city: 'Kolkata' },
+const TIME_PRESETS = [
+  { label: 'Next Hour', value: 'Next Hour' },
+  { label: 'Sunset (17:30)', value: '17:30' },
+  { label: 'Dinner (20:00)', value: '20:00' },
+  { label: 'Morning (09:00)', value: '09:00' },
 ];
+
+const CAPACITY_OPTIONS = [4, 6, 8, 12];
 
 export default function CreateHangoutModal({
   visible,
@@ -49,103 +52,228 @@ export default function CreateHangoutModal({
   initialDestination = null,
   initialPlace = null,
   currentUser = null,
+  isSpontaneous = false,
 }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { colors } = useTheme();
+  const auth = useAuth?.() || {};
+  const activeUser = currentUser || auth.user || auth.profile || null;
 
+  // Form states
   const [title, setTitle] = useState('');
-  const [destination, setDestination] = useState(initialDestination || 'Goa');
   const [description, setDescription] = useState('');
-  const [targetDate, setTargetDate] = useState('');
-  const [targetTime, setTargetTime] = useState('18:00');
-  const [selectedMembers, setSelectedMembers] = useState([]);
-  const [selectedPlaceId, setSelectedPlaceId] = useState(initialPlace?.id || null);
-  const [suggestions, setSuggestions] = useState([]);
+  const [targetDate, setTargetDate] = useState('Today');
+  const [targetTime, setTargetTime] = useState('17:30');
+  const [maxTravelers, setMaxTravelers] = useState(6);
+  const [joinPolicy, setJoinPolicy] = useState('open'); // 'open' | 'approval'
+
+  // Location search states
+  const [locationSearch, setLocationSearch] = useState('');
+  const [locationSuggestions, setLocationSuggestions] = useState([]);
+  const [selectedLocation, setSelectedLocation] = useState(null);
+  const [isSearchingLocation, setIsSearchingLocation] = useState(false);
+  const [isLocatingGPS, setIsLocatingGPS] = useState(false);
+
+  // Submission & errors
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  // Search debounce ref
+  const searchTimeoutRef = useRef(null);
+
+  // Initialize form when opening
   useEffect(() => {
     if (visible) {
-      if (initialDestination) setDestination(initialDestination);
-      if (initialPlace) setSelectedPlaceId(initialPlace.id);
-      loadSuggestions(initialDestination || destination);
+      setErrorMsg('');
+      if (initialPlace) {
+        setSelectedLocation({
+          id: initialPlace.id,
+          name: initialPlace.name,
+          address: initialPlace.address || initialPlace.destination,
+          destination: initialPlace.destination || 'India',
+          latitude: initialPlace.latitude,
+          longitude: initialPlace.longitude,
+          category: initialPlace.category,
+        });
+      } else if (initialDestination && !selectedLocation) {
+        setSelectedLocation({
+          name: initialDestination,
+          address: `${initialDestination}, India`,
+          destination: initialDestination,
+          latitude: null,
+          longitude: null,
+        });
+      }
+
+      if (isSpontaneous) {
+        setTargetDate('Today');
+        setTargetTime('Next Hour');
+        if (!title) {
+          setTitle('Spontaneous Coffee & Walk');
+        }
+      }
     }
-  }, [visible, initialDestination, initialPlace]);
+  }, [visible, initialDestination, initialPlace, isSpontaneous]);
 
-  const loadSuggestions = (dest) => {
-    const list = getSmartHangoutSuggestions({
-      destination: dest,
-      limit: 4,
-    });
-    setSuggestions(list);
-  };
-
-  const handleDestinationChange = (dest) => {
-    setDestination(dest);
-    loadSuggestions(dest);
-  };
-
-  const toggleMember = (companion) => {
-    if (selectedMembers.some((m) => m.id === companion.id)) {
-      setSelectedMembers(selectedMembers.filter((m) => m.id !== companion.id));
-    } else {
-      setSelectedMembers([...selectedMembers, companion]);
+  // Handle location search typing
+  const handleLocationSearchChange = (text) => {
+    setLocationSearch(text);
+    if (searchTimeoutRef.current) {
+      clearTimeout(searchTimeoutRef.current);
     }
-  };
 
-  const handleSubmit = async () => {
-    if (!title.trim()) {
-      setErrorMsg('Please give your hangout a name.');
+    if (!text || text.trim().length < 2) {
+      setLocationSuggestions([]);
+      setIsSearchingLocation(false);
       return;
     }
+
+    setIsSearchingLocation(true);
+    searchTimeoutRef.current = setTimeout(async () => {
+      try {
+        const results = await searchLocations(text, 6);
+        setLocationSuggestions(results);
+      } catch {
+        setLocationSuggestions([]);
+      } finally {
+        setIsSearchingLocation(false);
+      }
+    }, 250);
+  };
+
+  // Select a location from results
+  const handleSelectLocation = (loc) => {
+    setSelectedLocation(loc);
+    setLocationSearch('');
+    setLocationSuggestions([]);
+    setErrorMsg('');
+  };
+
+  // Clear selected location
+  const handleClearLocation = () => {
+    setSelectedLocation(null);
+    setLocationSearch('');
+    setLocationSuggestions([]);
+  };
+
+  // Trigger GPS detection
+  const handleUseCurrentLocation = async () => {
+    setIsLocatingGPS(true);
+    setErrorMsg('');
+    try {
+      const res = await getCurrentDeviceLocation();
+      if (res.success && res.location) {
+        setSelectedLocation(res.location);
+        setLocationSearch('');
+        setLocationSuggestions([]);
+      } else {
+        setErrorMsg(res.error || 'Could not fetch device location.');
+      }
+    } catch (err) {
+      setErrorMsg(err.message || 'GPS location error.');
+    } finally {
+      setIsLocatingGPS(false);
+    }
+  };
+
+  // Handle hangout publication
+  const handleSubmit = async () => {
+    if (!title.trim()) {
+      setErrorMsg('Please enter a title for your hangout.');
+      return;
+    }
+    if (!selectedLocation && !locationSearch.trim()) {
+      setErrorMsg('Please select or enter a meetup location.');
+      return;
+    }
+
     setErrorMsg('');
     setSubmitting(true);
 
     try {
+      const loc = selectedLocation || {
+        name: locationSearch.trim(),
+        address: locationSearch.trim(),
+        destination: initialDestination || 'India',
+        latitude: null,
+        longitude: null,
+      };
+
+      const creatorId = activeUser?.id || activeUser?.user_id;
+      if (!creatorId || (isSupabaseConfigured && !isValidUUID(creatorId))) {
+        Alert.alert('Sign In Required', 'Please sign in to organize a spontaneous hangout.');
+        setSubmitting(false);
+        return;
+      }
+      const creatorName =
+        activeUser?.name || activeUser?.full_name || activeUser?.user_metadata?.full_name || 'Traveler';
+
       const res = await createHangout({
-        creatorId: currentUser?.id || 'current-user',
-        creatorName: currentUser?.name || 'Traveler',
-        title,
-        destination,
-        description,
-        targetDate: targetDate || '2026-10-25',
-        targetTime: targetTime || '18:00',
-        initialPlaceId: selectedPlaceId,
-        invitedMembers: selectedMembers,
-      });
+        creatorId,
+        creatorName,
+        title: title.trim(),
+        destination: loc.destination || initialDestination || 'India',
+        locationName: loc.name,
+        address: loc.address,
+        latitude: loc.latitude,
+        longitude: loc.longitude,
+        placeId: loc.id && !loc.id.startsWith('geo-') && !loc.id.startsWith('loc-') ? loc.id : null,
+        targetDate: targetDate.trim(),
+        targetTime: targetTime.trim(),
+        description: description.trim(),
+        maxTravelers: Number(maxTravelers),
+        joinPolicy,
+        isSpontaneous,
+      }, creatorId);
 
       if (res?.success === false) {
         if (res.isVerificationRequired) {
           Alert.alert(
             'Identity Verification Required',
-            'You must verify your government ID and selfie before creating a meetup or hangout.',
+            'You must complete your selfie verification before publishing a meetup for travelers.',
             [
               { text: 'Later', style: 'cancel' },
-              { text: 'Verify Now', onPress: () => { onClose(); router.push('/(auth)/verification'); } },
+              {
+                text: 'Verify Now',
+                onPress: () => {
+                  onClose();
+                  router.push('/(auth)/verification');
+                },
+              },
             ]
           );
-        } else {
-          setErrorMsg(res.error || 'Could not create hangout.');
+          return;
         }
-        return;
+        throw new Error(res.error || 'Failed to publish hangout.');
       }
 
-      const created = res?.data || res;
-      if (onCreated) onCreated(created);
-      onClose();
+      // Reset and close
+      setTitle('');
+      setDescription('');
+      setSelectedLocation(null);
+      if (onCreated) {
+        onCreated(res);
+      } else {
+        onClose();
+      }
     } catch (err) {
-      if (err.isVerificationRequired || err.code === '42501') {
+      if (err.isVerificationRequired) {
         Alert.alert(
           'Identity Verification Required',
-          'You must verify your government ID and selfie before creating a meetup or hangout.',
+          'You must complete your selfie verification before publishing a meetup for travelers.',
           [
             { text: 'Later', style: 'cancel' },
-            { text: 'Verify Now', onPress: () => { onClose(); router.push('/(auth)/verification'); } },
+            {
+              text: 'Verify Now',
+              onPress: () => {
+                onClose();
+                router.push('/(auth)/verification');
+              },
+            },
           ]
         );
       } else {
-        setErrorMsg(err.message || 'Could not create hangout.');
+        setErrorMsg(err.message || 'Could not publish hangout. Please try again.');
       }
     } finally {
       setSubmitting(false);
@@ -154,205 +282,290 @@ export default function CreateHangoutModal({
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.modalOverlay}>
-        <View style={[styles.modalSheet, { backgroundColor: colors.background, paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16 }]}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={styles.modalOverlay}
+      >
+        <View
+          style={[
+            styles.modalSheet,
+            {
+              paddingTop: insets.top ? Math.max(insets.top, 16) : 20,
+              paddingBottom: insets.bottom ? Math.max(insets.bottom, 20) : 24,
+            },
+          ]}
+        >
           {/* Header */}
-          <View style={[styles.headerRow, { borderBottomColor: colors.border }]}>
-            <View>
-              <Text style={styles.eyebrow}>SOCIAL HANGOUT PLANNING</Text>
-              <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>Plan a Meetup</Text>
+          <View style={styles.headerRow}>
+            <View style={styles.headerLeft}>
+              {isSpontaneous ? (
+                <View style={styles.spontaneousPill}>
+                  <Ionicons name="flash" size={12} color="#0A84FF" />
+                  <Text style={styles.spontaneousPillText}>Spontaneous Meetup</Text>
+                </View>
+              ) : (
+                <Text style={styles.eyebrow}>COMMUNITY HANGOUTS</Text>
+              )}
+              <Text style={styles.headerTitle}>Host a Hangout</Text>
+              <Text style={styles.headerSubtitle}>
+                Meet up with verified travelers in real life
+              </Text>
             </View>
-            <TouchableOpacity onPress={onClose} style={[styles.closeButton, { backgroundColor: colors.cardBackground }]}>
-              <Ionicons name="close" size={20} color={colors.textPrimary} />
+            <TouchableOpacity
+              onPress={onClose}
+              style={styles.closeBtn}
+              activeOpacity={0.7}
+              accessibilityLabel="Close"
+            >
+              <Ionicons name="close" size={20} color="#475569" />
             </TouchableOpacity>
           </View>
 
-          <ScrollView style={styles.scrollBody} showsVerticalScrollIndicator={false}>
+          {/* Form Content */}
+          <ScrollView
+            style={styles.scrollBody}
+            contentContainerStyle={styles.scrollContent}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          >
             {errorMsg ? (
               <View style={styles.errorBanner}>
-                <Ionicons name="alert-circle-outline" size={16} color="#9E3A3A" style={{ marginRight: 6 }} />
+                <Ionicons name="alert-circle" size={17} color="#DC2626" />
                 <Text style={styles.errorText}>{errorMsg}</Text>
               </View>
             ) : null}
 
-            {/* Hangout Title */}
+            {/* Title Field */}
             <View style={styles.fieldSection}>
-              <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Hangout Title *</Text>
+              <Text style={styles.fieldLabel}>Hangout Title *</Text>
               <TextInput
-                style={[styles.textInput, { backgroundColor: colors.cardBackground, color: colors.textPrimary, borderColor: colors.border }]}
+                style={styles.textInput}
                 placeholder="e.g. Sunset Chai & Photography Walk"
-                placeholderTextColor={colors.textSecondary}
+                placeholderTextColor="#94A3B8"
                 value={title}
-                onChangeText={(t) => { setTitle(t); setErrorMsg(''); }}
+                onChangeText={(t) => {
+                  setTitle(t);
+                  setErrorMsg('');
+                }}
+                maxLength={70}
               />
             </View>
 
-            {/* Destination Selector */}
+            {/* Location Field */}
             <View style={styles.fieldSection}>
-              <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Destination *</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-                {DESTINATION_NAMES.map((d) => {
-                  const isSelected = destination.toLowerCase() === d.toLowerCase();
+              <View style={styles.labelRow}>
+                <Text style={styles.fieldLabel}>Location & Meetup Spot *</Text>
+                {!selectedLocation && (
+                  <TouchableOpacity
+                    onPress={handleUseCurrentLocation}
+                    disabled={isLocatingGPS}
+                    style={styles.gpsQuickBtn}
+                    activeOpacity={0.75}
+                  >
+                    {isLocatingGPS ? (
+                      <ActivityIndicator size="small" color="#0A84FF" />
+                    ) : (
+                      <>
+                        <Ionicons name="navigate" size={12} color="#0A84FF" />
+                        <Text style={styles.gpsQuickBtnText}>Use My GPS</Text>
+                      </>
+                    )}
+                  </TouchableOpacity>
+                )}
+              </View>
+
+              {/* Selected Location Card */}
+              {selectedLocation ? (
+                <View style={styles.selectedLocCard}>
+                  <View style={styles.selectedLocIconBox}>
+                    <Ionicons name="location" size={18} color="#0A84FF" />
+                  </View>
+                  <View style={styles.selectedLocInfo}>
+                    <Text style={styles.selectedLocName} numberOfLines={1}>
+                      {selectedLocation.name}
+                    </Text>
+                    <Text style={styles.selectedLocAddress} numberOfLines={2}>
+                      {selectedLocation.address || selectedLocation.destination}
+                    </Text>
+                    {selectedLocation.latitude != null && (
+                      <View style={styles.coordsChip}>
+                        <Ionicons name="compass-outline" size={11} color="#64748B" />
+                        <Text style={styles.coordsChipText}>
+                          {selectedLocation.latitude.toFixed(3)}°N,{' '}
+                          {selectedLocation.longitude.toFixed(3)}°E
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                  <TouchableOpacity
+                    onPress={handleClearLocation}
+                    style={styles.clearLocBtn}
+                    activeOpacity={0.7}
+                  >
+                    <Ionicons name="close-circle" size={20} color="#94A3B8" />
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <View>
+                  <View style={styles.searchBoxWrapper}>
+                    <Ionicons name="search" size={16} color="#94A3B8" style={styles.searchIcon} />
+                    <TextInput
+                      style={styles.searchTextInput}
+                      placeholder="Search landmark, cafe, beach, or city..."
+                      placeholderTextColor="#94A3B8"
+                      value={locationSearch}
+                      onChangeText={handleLocationSearchChange}
+                    />
+                    {isSearchingLocation && (
+                      <ActivityIndicator size="small" color="#0A84FF" style={{ marginRight: 8 }} />
+                    )}
+                  </View>
+
+                  {/* Suggestions list */}
+                  {locationSuggestions.length > 0 && (
+                    <View style={styles.suggestionsList}>
+                      {locationSuggestions.map((sug) => (
+                        <TouchableOpacity
+                          key={sug.id || `${sug.name}_${sug.latitude}`}
+                          onPress={() => handleSelectLocation(sug)}
+                          style={styles.suggestionItem}
+                          activeOpacity={0.8}
+                        >
+                          <Ionicons
+                            name={sug.category === 'Cafes' ? 'cafe-outline' : 'location-outline'}
+                            size={16}
+                            color="#0A84FF"
+                            style={{ marginRight: 10 }}
+                          />
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.suggestionName} numberOfLines={1}>
+                              {sug.name}
+                            </Text>
+                            <Text style={styles.suggestionAddress} numberOfLines={1}>
+                              {sug.address || sug.destination}
+                            </Text>
+                          </View>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  )}
+                </View>
+              )}
+            </View>
+
+            {/* Date Selection */}
+            <View style={styles.fieldSection}>
+              <Text style={styles.fieldLabel}>When (Date) *</Text>
+              <View style={styles.presetsRow}>
+                {DATE_PRESETS.map((preset) => {
+                  const active = targetDate === preset.value;
                   return (
                     <TouchableOpacity
-                      key={d}
-                      onPress={() => handleDestinationChange(d)}
-                      style={[
-                        styles.destChip,
-                        { borderColor: colors.border, backgroundColor: colors.cardBackground },
-                        isSelected && styles.destChipActive,
-                      ]}
+                      key={preset.value}
+                      onPress={() => setTargetDate(preset.value)}
+                      style={[styles.presetChip, active && styles.presetChipActive]}
+                      activeOpacity={0.8}
                     >
-                      <Ionicons
-                        name="location"
-                        size={13}
-                        color={isSelected ? '#FAF8F3' : '#B99A5E'}
-                        style={{ marginRight: 4 }}
-                      />
-                      <Text style={[styles.destChipText, { color: colors.textPrimary }, isSelected && styles.destChipTextActive]}>
-                        {d}
+                      <Text style={[styles.presetChipText, active && styles.presetChipTextActive]}>
+                        {preset.label}
                       </Text>
                     </TouchableOpacity>
                   );
                 })}
-              </ScrollView>
+              </View>
+              <TextInput
+                style={[styles.textInput, { marginTop: 8 }]}
+                placeholder="Or custom date (e.g. 2026-11-28 or Tomorrow)"
+                placeholderTextColor="#94A3B8"
+                value={targetDate}
+                onChangeText={setTargetDate}
+              />
             </View>
 
-            {/* Date & Time Row */}
-            <View style={styles.rowTwoCols}>
-              <View style={[styles.fieldSection, { flex: 1, marginRight: 8 }]}>
-                <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Target Date</Text>
-                <TextInput
-                  style={[styles.textInput, { backgroundColor: colors.cardBackground, color: colors.textPrimary, borderColor: colors.border }]}
-                  placeholder="YYYY-MM-DD"
-                  placeholderTextColor={colors.textSecondary}
-                  value={targetDate}
-                  onChangeText={setTargetDate}
-                />
+            {/* Time Selection */}
+            <View style={styles.fieldSection}>
+              <Text style={styles.fieldLabel}>Time *</Text>
+              <View style={styles.presetsRow}>
+                {TIME_PRESETS.map((preset) => {
+                  const active = targetTime === preset.value;
+                  return (
+                    <TouchableOpacity
+                      key={preset.value}
+                      onPress={() => setTargetTime(preset.value)}
+                      style={[styles.presetChip, active && styles.presetChipActive]}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={[styles.presetChipText, active && styles.presetChipTextActive]}>
+                        {preset.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
-              <View style={[styles.fieldSection, { flex: 1, marginLeft: 8 }]}>
-                <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Target Time</Text>
-                <TextInput
-                  style={[styles.textInput, { backgroundColor: colors.cardBackground, color: colors.textPrimary, borderColor: colors.border }]}
-                  placeholder="e.g. 18:00"
-                  placeholderTextColor={colors.textSecondary}
-                  value={targetTime}
-                  onChangeText={setTargetTime}
-                />
-              </View>
+              <TextInput
+                style={[styles.textInput, { marginTop: 8 }]}
+                placeholder="Or custom time (e.g. 18:30)"
+                placeholderTextColor="#94A3B8"
+                value={targetTime}
+                onChangeText={setTargetTime}
+              />
             </View>
 
             {/* Description / Notes */}
             <View style={styles.fieldSection}>
-              <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Notes & Vibe</Text>
+              <Text style={styles.fieldLabel}>Vibe & Details (Optional)</Text>
               <TextInput
-                style={[styles.textArea, { backgroundColor: colors.cardBackground, color: colors.textPrimary, borderColor: colors.border }]}
-                placeholder="What are we doing? Dress code, meeting vibes, recommendations..."
-                placeholderTextColor={colors.textSecondary}
+                style={styles.textArea}
+                placeholder="What's the plan? E.g., meeting outside the main entrance, grabbing iced chai, walking to the viewpoint."
+                placeholderTextColor="#94A3B8"
                 value={description}
                 onChangeText={setDescription}
                 multiline
                 numberOfLines={3}
+                textAlignVertical="top"
               />
             </View>
 
-            {/* Invite Companions */}
+            {/* Capacity & Policy */}
             <View style={styles.fieldSection}>
-              <View style={styles.labelWithSub}>
-                <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Invite Travel Companions</Text>
-                <Text style={styles.fieldSub}>Selected: {selectedMembers.length}</Text>
-              </View>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.companionsRow}>
-                {COMPANIONS_PRESET.map((c) => {
-                  const isInvited = selectedMembers.some((m) => m.id === c.id);
+              <Text style={styles.fieldLabel}>Max Travelers</Text>
+              <View style={styles.presetsRow}>
+                {CAPACITY_OPTIONS.map((cap) => {
+                  const active = maxTravelers === cap;
                   return (
                     <TouchableOpacity
-                      key={c.id}
-                      onPress={() => toggleMember(c)}
-                      style={[
-                        styles.companionCard,
-                        { backgroundColor: colors.cardBackground, borderColor: colors.border },
-                        isInvited && styles.companionCardActive,
-                      ]}
+                      key={cap}
+                      onPress={() => setMaxTravelers(cap)}
+                      style={[styles.presetChip, active && styles.presetChipActive]}
+                      activeOpacity={0.8}
                     >
-                      <Image source={{ uri: c.avatar_url }} style={styles.companionAvatar} />
-                      <Text style={[styles.companionName, { color: colors.textPrimary }]} numberOfLines={1}>{c.name}</Text>
-                      <Text style={[styles.companionCity, { color: colors.textSecondary }]}>{c.city}</Text>
-                      <View style={[styles.checkCircle, isInvited && styles.checkCircleActive]}>
-                        <Ionicons
-                          name={isInvited ? 'checkmark' : 'add'}
-                          size={12}
-                          color={isInvited ? '#FAF8F3' : '#8C8983'}
-                        />
-                      </View>
+                      <Text style={[styles.presetChipText, active && styles.presetChipTextActive]}>
+                        {cap} Spots
+                      </Text>
                     </TouchableOpacity>
                   );
                 })}
-              </ScrollView>
-            </View>
-
-            {/* Smart Suggested Places in Destination */}
-            {suggestions.length > 0 && (
-              <View style={styles.fieldSection}>
-                <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Smart Suggested Places</Text>
-                <Text style={styles.fieldSub}>Choose an initial spot or decide together via group voting</Text>
-                <View style={styles.suggGrid}>
-                  {suggestions.map((p) => {
-                    const isPicked = selectedPlaceId === p.id;
-                    return (
-                      <TouchableOpacity
-                        key={p.id}
-                        onPress={() => setSelectedPlaceId(isPicked ? null : p.id)}
-                        style={[
-                          styles.suggCard,
-                          { backgroundColor: colors.cardBackground, borderColor: colors.border },
-                          isPicked && styles.suggCardActive,
-                        ]}
-                      >
-                        <Image source={{ uri: p.cover_image_url }} style={styles.suggImage} />
-                        <View style={styles.suggMeta}>
-                          <Text style={[styles.suggTitle, { color: colors.textPrimary }]} numberOfLines={1}>{p.name}</Text>
-                          <Text style={[styles.suggCategory, { color: colors.textSecondary }]}>{p.category} • ₹{p.price_inr}</Text>
-                          {p.recommendationTags && p.recommendationTags[0] ? (
-                            <View style={styles.tagPill}>
-                              <Text style={styles.tagPillText}>{p.recommendationTags[0]}</Text>
-                            </View>
-                          ) : null}
-                        </View>
-                        {isPicked && (
-                          <View style={styles.pickedBadge}>
-                            <Ionicons name="checkmark-circle" size={18} color="#B99A5E" />
-                          </View>
-                        )}
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
               </View>
-            )}
-
-            <View style={{ height: 32 }} />
+            </View>
           </ScrollView>
 
-          {/* Bottom Action */}
-          <View style={[styles.footerBar, { borderTopColor: colors.border }]}>
+          {/* Bottom Submit Bar */}
+          <View style={styles.bottomBar}>
             <TouchableOpacity
               onPress={handleSubmit}
               disabled={submitting}
-              style={[styles.createButton, submitting && { opacity: 0.7 }]}
+              style={[styles.publishBtn, submitting && styles.publishBtnDisabled]}
+              activeOpacity={0.85}
             >
               {submitting ? (
-                <ActivityIndicator size="small" color="#FAF8F3" />
+                <ActivityIndicator size="small" color="#FFFFFF" />
               ) : (
-                <>
-                  <Ionicons name="sparkles" size={17} color="#B99A5E" style={{ marginRight: 8 }} />
-                  <Text style={styles.createButtonText}>Create Hangout</Text>
-                </>
+                <Text style={styles.publishBtnText}>Publish Hangout</Text>
               )}
             </TouchableOpacity>
           </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -360,231 +573,303 @@ export default function CreateHangoutModal({
 const styles = StyleSheet.create({
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(23, 23, 22, 0.65)',
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
     justifyContent: 'flex-end',
   },
   modalSheet: {
-    maxHeight: '92%',
+    backgroundColor: '#F8FAFC',
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
-    overflow: 'hidden',
+    maxHeight: '92%',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 16,
+    elevation: 20,
   },
   headerRow: {
     flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
+    alignItems: 'flex-start',
     paddingHorizontal: 20,
-    paddingBottom: 16,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+  },
+  headerLeft: {
+    flex: 1,
+    paddingRight: 12,
   },
   eyebrow: {
-    fontFamily: FONTS.medium,
+    fontFamily: FONTS.bold,
     fontSize: 10,
-    letterSpacing: 1.5,
-    color: '#B99A5E',
+    color: '#0A84FF',
+    letterSpacing: 1,
     marginBottom: 4,
+  },
+  spontaneousPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#E0F2FE',
+    alignSelf: 'flex-start',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 12,
+    gap: 4,
+    marginBottom: 4,
+  },
+  spontaneousPillText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 11,
+    color: '#0A84FF',
   },
   headerTitle: {
     fontFamily: FONTS.bold,
     fontSize: 20,
+    color: '#0F172A',
+    fontWeight: '700',
   },
-  closeButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+  headerSubtitle: {
+    fontFamily: FONTS.regular,
+    fontSize: 13,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  closeBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
     alignItems: 'center',
     justifyContent: 'center',
   },
   scrollBody: {
+    flexGrow: 0,
+  },
+  scrollContent: {
     paddingHorizontal: 20,
     paddingTop: 16,
+    paddingBottom: 24,
   },
   errorBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(158, 58, 58, 0.1)',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 10,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 12,
+    padding: 12,
     marginBottom: 16,
+    gap: 8,
   },
   errorText: {
+    flex: 1,
     fontFamily: FONTS.medium,
     fontSize: 13,
-    color: '#9E3A3A',
+    color: '#B91C1C',
   },
   fieldSection: {
     marginBottom: 18,
   },
-  rowTwoCols: {
+  labelRow: {
     flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
+    marginBottom: 6,
   },
   fieldLabel: {
     fontFamily: FONTS.semiBold,
     fontSize: 13,
-    marginBottom: 8,
+    color: '#334155',
+    marginBottom: 6,
   },
-  labelWithSub: {
+  gpsQuickBtn: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 8,
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    gap: 4,
   },
-  fieldSub: {
-    fontFamily: FONTS.regular,
-    fontSize: 12,
-    color: '#8C8983',
-    marginBottom: 8,
+  gpsQuickBtnText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 11,
+    color: '#0A84FF',
   },
   textInput: {
-    height: 48,
-    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
     borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
     paddingHorizontal: 14,
-    fontFamily: FONTS.regular,
+    paddingVertical: 11,
     fontSize: 14,
+    fontFamily: FONTS.regular,
+    color: '#0F172A',
   },
   textArea: {
-    minHeight: 80,
-    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
     borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 12,
-    fontFamily: FONTS.regular,
     fontSize: 14,
-    textAlignVertical: 'top',
+    fontFamily: FONTS.regular,
+    color: '#0F172A',
+    minHeight: 76,
   },
-  chipRow: {
-    gap: 8,
+  searchBoxWrapper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    paddingLeft: 12,
   },
-  destChip: {
+  searchIcon: {
+    marginRight: 6,
+  },
+  searchTextInput: {
+    flex: 1,
+    paddingVertical: 11,
+    paddingRight: 12,
+    fontSize: 14,
+    fontFamily: FONTS.regular,
+    color: '#0F172A',
+  },
+  suggestionsList: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    marginTop: 6,
+    overflow: 'hidden',
+  },
+  suggestionItem: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 20,
-    borderWidth: 1,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
   },
-  destChipActive: {
-    backgroundColor: '#171716',
-    borderColor: '#B99A5E',
-  },
-  destChipText: {
-    fontFamily: FONTS.medium,
+  suggestionName: {
+    fontFamily: FONTS.semiBold,
     fontSize: 13,
+    color: '#0F172A',
   },
-  destChipTextActive: {
-    color: '#FAF8F3',
-    fontFamily: FONTS.semiBold,
-  },
-  companionsRow: {
-    gap: 12,
-    paddingVertical: 4,
-  },
-  companionCard: {
-    width: 108,
-    padding: 10,
-    borderRadius: 14,
-    borderWidth: 1,
-    alignItems: 'center',
-  },
-  companionCardActive: {
-    borderColor: '#B99A5E',
-    backgroundColor: 'rgba(185, 154, 94, 0.08)',
-  },
-  companionAvatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    marginBottom: 6,
-  },
-  companionName: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 12,
-    textAlign: 'center',
-  },
-  companionCity: {
+  suggestionAddress: {
     fontFamily: FONTS.regular,
-    fontSize: 10,
-    marginTop: 2,
-    marginBottom: 6,
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 1,
   },
-  checkCircle: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: 'rgba(140, 137, 131, 0.2)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  checkCircleActive: {
-    backgroundColor: '#171716',
-  },
-  suggGrid: {
-    gap: 10,
-  },
-  suggCard: {
+  selectedLocCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 8,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: '#BAE6FD',
     borderRadius: 14,
-    borderWidth: 1,
+    padding: 12,
   },
-  suggCardActive: {
-    borderColor: '#B99A5E',
-    backgroundColor: 'rgba(185, 154, 94, 0.08)',
+  selectedLocIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#F0F9FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
   },
-  suggImage: {
-    width: 60,
-    height: 60,
-    borderRadius: 10,
-  },
-  suggMeta: {
+  selectedLocInfo: {
     flex: 1,
-    marginLeft: 12,
   },
-  suggTitle: {
-    fontFamily: FONTS.semiBold,
+  selectedLocName: {
+    fontFamily: FONTS.bold,
     fontSize: 14,
+    color: '#0F172A',
   },
-  suggCategory: {
+  selectedLocAddress: {
     fontFamily: FONTS.regular,
     fontSize: 12,
-    marginTop: 2,
+    color: '#64748B',
+    marginTop: 1,
   },
-  tagPill: {
-    alignSelf: 'flex-start',
-    backgroundColor: 'rgba(185, 154, 94, 0.15)',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 6,
+  coordsChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
     marginTop: 4,
   },
-  tagPillText: {
+  coordsChipText: {
     fontFamily: FONTS.medium,
     fontSize: 10,
-    color: '#87692B',
+    color: '#64748B',
   },
-  pickedBadge: {
-    paddingRight: 8,
+  clearLocBtn: {
+    padding: 4,
+    marginLeft: 6,
   },
-  footerBar: {
+  presetsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  presetChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 20,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+  },
+  presetChipActive: {
+    backgroundColor: '#0A84FF',
+    borderColor: '#0A84FF',
+  },
+  presetChipText: {
+    fontFamily: FONTS.medium,
+    fontSize: 12,
+    color: '#475569',
+  },
+  presetChipTextActive: {
+    color: '#FFFFFF',
+    fontFamily: FONTS.semiBold,
+  },
+  bottomBar: {
     paddingHorizontal: 20,
     paddingTop: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
   },
-  createButton: {
-    flexDirection: 'row',
+  publishBtn: {
+    backgroundColor: '#0A84FF',
+    borderRadius: 14,
+    paddingVertical: 14,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#171716',
-    height: 52,
-    borderRadius: 16,
+    shadowColor: '#0A84FF',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    elevation: 4,
   },
-  createButtonText: {
-    fontFamily: FONTS.semiBold,
+  publishBtnDisabled: {
+    opacity: 0.65,
+  },
+  publishBtnText: {
+    fontFamily: FONTS.bold,
     fontSize: 15,
-    color: '#FAF8F3',
+    color: '#FFFFFF',
+    fontWeight: '700',
   },
 });

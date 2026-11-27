@@ -25,6 +25,9 @@ import TripsScreen from './(tabs)/trips';
 import ProfileScreen from './(tabs)/profile';
 import ChatScreen from './chat/[id]';
 import ReviewScreen from './review/[id]';
+import AllDestinationsScreen from './destinations/index';
+import DestinationDetailScreen from './destinations/[id]';
+import { CustomTabBar } from './(tabs)/_layout';
 
 const SCREENS = [
   {
@@ -116,6 +119,24 @@ const SCREENS = [
     category: 'Tabs',
     component: ProfileScreen,
     description: 'Cover photo, trust score badge, stats, and visual travel journal.',
+  },
+  {
+    id: 'destinations',
+    title: 'All Destinations',
+    icon: 'images',
+    route: '/destinations',
+    category: 'Destinations',
+    component: AllDestinationsScreen,
+    description: 'All 8 trending Indian destinations with original landscape photos.',
+  },
+  {
+    id: 'destination-detail',
+    title: 'Coorg Trips',
+    icon: 'trail-sign',
+    route: '/destinations/coorg',
+    category: 'Destinations',
+    component: () => <DestinationDetailScreen destId="coorg" />,
+    description: 'Destination detail & real user-created trip discovery.',
   },
   {
     id: 'chat',
@@ -383,6 +404,29 @@ export default function ShowcaseScreen() {
           <ScreenErrorBoundary key={currentScreen.id}>
             <ActiveComponent />
           </ScreenErrorBoundary>
+          {currentScreen.category === 'Tabs' && (
+            <CustomTabBar
+              state={{
+                routes: [
+                  { name: 'index', key: 'index-route' },
+                  { name: 'discovery', key: 'discovery-route' },
+                  { name: 'matches', key: 'matches-route' },
+                  { name: 'profile', key: 'profile-route' },
+                ],
+                index: currentScreen.id === 'discovery' ? 1 : currentScreen.id === 'matches' ? 2 : currentScreen.id === 'profile' ? 3 : 0,
+              }}
+              navigation={{
+                emit: () => ({ defaultPrevented: false }),
+                navigate: (name) => {
+                  if (name === 'index') setSelectedIndex(5);
+                  if (name === 'discovery') setSelectedIndex(6);
+                  if (name === 'matches') setSelectedIndex(7);
+                  if (name === 'profile') setSelectedIndex(9);
+                },
+              }}
+              onCreatePress={() => {}}
+            />
+          )}
         </View>
       </View>
     </View>

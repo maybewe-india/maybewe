@@ -111,11 +111,10 @@ module.exports = async function handler(req, res) {
             await adminClient
               .rpc('process_verification_decision', {
                 p_user_id: userId,
-                p_decision: 'verified',
-                p_face_count: 1,
-                p_failure_reason: null,
+                p_status: 'verified',
+                p_review_notes: 'Automated face verification passed with 1 face detected.',
               })
-              .catch(() => {});
+              .catch((rpcErr) => console.warn('process_verification_decision RPC error:', rpcErr));
 
             return res.status(200).json({
               success: true,

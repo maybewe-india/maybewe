@@ -320,32 +320,62 @@ export async function fetchFollowers(userId) {
     if (!isValidUUID(userId)) return [];
 
     try {
-      const { data, error } = await supabase
+      // 1. Fetch genuine follow records from public.follows
+      const { data: followRows, error: followErr } = await supabase
         .from('follows')
-        .select(`
-          id,
-          follower_id,
-          created_at,
-          follower:users!follows_follower_id_fkey(id, name, avatar_url, bio, is_verified, verification_status)
-        `)
+        .select('id, follower_id, created_at')
         .eq('following_id', userId)
         .order('created_at', { ascending: false });
 
-      if (!error && Array.isArray(data)) {
-        return data.map((row) => ({
-          id: row.id,
-          user_id: row.follower_id,
-          name: row.follower?.name || 'Traveler',
-          avatar_url: row.follower?.avatar_url,
-          bio: row.follower?.bio,
-          is_verified: row.follower?.is_verified,
-          created_at: row.created_at,
-        }));
+      if (followErr) {
+        console.warn('[Social] fetchFollowers follows query error:', followErr);
+        return [];
       }
+
+      if (!Array.isArray(followRows) || followRows.length === 0) {
+        return [];
+      }
+
+      // 2. Fetch corresponding user profiles
+      const followerIds = followRows.map((r) => r.follower_id).filter(Boolean);
+      const profilesMap = {};
+
+      if (followerIds.length > 0) {
+        try {
+          const { data: userProfiles, error: userErr } = await supabase
+            .from('users')
+            .select('id, name, avatar_url, bio, verification_status')
+            .in('id', followerIds);
+
+          if (!userErr && Array.isArray(userProfiles)) {
+            userProfiles.forEach((p) => {
+              profilesMap[p.id] = p;
+            });
+          }
+        } catch (profileErr) {
+          console.warn('[Social] fetchFollowers profiles query error:', profileErr);
+        }
+      }
+
+      // 3. Assemble follower accounts with accurate user IDs
+      return followRows.map((row) => {
+        const u = profilesMap[row.follower_id] || {};
+        return {
+          id: row.follower_id,
+          user_id: row.follower_id,
+          follow_id: row.id,
+          name: u.name || 'Traveler',
+          avatar_url: u.avatar_url || null,
+          bio: u.bio || null,
+          is_verified: u.verification_status === 'verified',
+          verification_status: u.verification_status || null,
+          created_at: row.created_at,
+        };
+      });
     } catch (err) {
       console.warn('[Social] fetchFollowers error:', err);
+      return [];
     }
-    return [];
   }
 
   // Demo fallback
@@ -353,10 +383,12 @@ export async function fetchFollowers(userId) {
   return allFollows
     .filter((f) => f.following_id === userId)
     .map((f) => ({
-      id: `demo-${f.follower_id}`,
+      id: f.follower_id,
       user_id: f.follower_id,
       name: f.follower_id.replace('user-demo-', '').toUpperCase(),
       avatar_url: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500',
+      bio: null,
+      is_verified: false,
       created_at: f.created_at,
     }));
 }
@@ -372,32 +404,62 @@ export async function fetchFollowing(userId) {
     if (!isValidUUID(userId)) return [];
 
     try {
-      const { data, error } = await supabase
+      // 1. Fetch genuine follow records from public.follows
+      const { data: followRows, error: followErr } = await supabase
         .from('follows')
-        .select(`
-          id,
-          following_id,
-          created_at,
-          following:users!follows_following_id_fkey(id, name, avatar_url, bio, is_verified, verification_status)
-        `)
+        .select('id, following_id, created_at')
         .eq('follower_id', userId)
         .order('created_at', { ascending: false });
 
-      if (!error && Array.isArray(data)) {
-        return data.map((row) => ({
-          id: row.id,
-          user_id: row.following_id,
-          name: row.following?.name || 'Traveler',
-          avatar_url: row.following?.avatar_url,
-          bio: row.following?.bio,
-          is_verified: row.following?.is_verified,
-          created_at: row.created_at,
-        }));
+      if (followErr) {
+        console.warn('[Social] fetchFollowing follows query error:', followErr);
+        return [];
       }
+
+      if (!Array.isArray(followRows) || followRows.length === 0) {
+        return [];
+      }
+
+      // 2. Fetch corresponding user profiles
+      const followingIds = followRows.map((r) => r.following_id).filter(Boolean);
+      const profilesMap = {};
+
+      if (followingIds.length > 0) {
+        try {
+          const { data: userProfiles, error: userErr } = await supabase
+            .from('users')
+            .select('id, name, avatar_url, bio, verification_status')
+            .in('id', followingIds);
+
+          if (!userErr && Array.isArray(userProfiles)) {
+            userProfiles.forEach((p) => {
+              profilesMap[p.id] = p;
+            });
+          }
+        } catch (profileErr) {
+          console.warn('[Social] fetchFollowing profiles query error:', profileErr);
+        }
+      }
+
+      // 3. Assemble followed accounts with accurate user IDs
+      return followRows.map((row) => {
+        const u = profilesMap[row.following_id] || {};
+        return {
+          id: row.following_id,
+          user_id: row.following_id,
+          follow_id: row.id,
+          name: u.name || 'Traveler',
+          avatar_url: u.avatar_url || null,
+          bio: u.bio || null,
+          is_verified: u.verification_status === 'verified',
+          verification_status: u.verification_status || null,
+          created_at: row.created_at,
+        };
+      });
     } catch (err) {
       console.warn('[Social] fetchFollowing error:', err);
+      return [];
     }
-    return [];
   }
 
   // Demo fallback
@@ -405,12 +467,415 @@ export async function fetchFollowing(userId) {
   return allFollows
     .filter((f) => f.follower_id === userId)
     .map((f) => ({
-      id: `demo-${f.following_id}`,
+      id: f.following_id,
       user_id: f.following_id,
       name: f.following_id.replace('user-demo-', '').toUpperCase(),
       avatar_url: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500',
+      bio: null,
+      is_verified: false,
       created_at: f.created_at,
     }));
+}
+
+// ----------------------------------------------------------------------------
+// Discovery & Search Helpers (Privacy & Real Data Compliant)
+// ----------------------------------------------------------------------------
+
+/**
+ * Searches users by name, email prefix, or unique MaybeWe ID (UUID / custom identifier).
+ * Strict Privacy & Security:
+ * - Checks user_privacy_settings for discovery_visibility = true.
+ * - Filters out current user.
+ * - Filters out mutually blocked users.
+ * - Returns only public profile fields: id, name, handle, avatar_url, bio, verification_status.
+ * - Zero fake users. Returns [] if no matching users exist.
+ */
+export async function searchUsersByMaybeWeId(query, currentUserId) {
+  if (!query || typeof query !== 'string' || !query.trim()) {
+    return [];
+  }
+  const cleanQuery = query.trim().replace(/^@/, '');
+
+  if (isSupabaseConfigured) {
+    try {
+      // 1. Check blocked users list for current user
+      const { data: blockedRows } = await supabase
+        .from('blocked_users')
+        .select('blocked_id, blocker_id')
+        .or(`blocker_id.eq.${currentUserId},blocked_id.eq.${currentUserId}`);
+
+      const excludedUserIds = new Set([currentUserId]);
+      if (Array.isArray(blockedRows)) {
+        blockedRows.forEach((r) => {
+          if (r.blocker_id === currentUserId) excludedUserIds.add(r.blocked_id);
+          if (r.blocked_id === currentUserId) excludedUserIds.add(r.blocker_id);
+        });
+      }
+
+      // 2. Query registered users strictly prioritizing unique usernames
+      // Does not filter by verification status so newly onboarded travelers are discoverable
+      let userQuery = supabase
+        .from('users')
+        .select(`
+          id,
+          name,
+          username,
+          avatar_url,
+          bio,
+          verification_status,
+          trust_score
+        `);
+
+      if (isValidUUID(cleanQuery)) {
+        userQuery = userQuery.eq('id', cleanQuery);
+      } else {
+        // Prioritize unique usernames strictly.
+        // Match exact or partial unique username without pulling unrelated display names.
+        userQuery = userQuery.ilike('username', `%${cleanQuery}%`);
+      }
+
+      let { data, error } = await userQuery.limit(20);
+
+      // Resilient fallback: If username column is pending in database schema cache, match by display name
+      if (error && (error.message?.includes('username') || error.message?.includes('schema cache'))) {
+        const fallbackRes = await supabase
+          .from('users')
+          .select('id, name, avatar_url, bio, verification_status, trust_score')
+          .ilike('name', `%${cleanQuery}%`)
+          .limit(20);
+        if (!fallbackRes.error && Array.isArray(fallbackRes.data)) {
+          data = fallbackRes.data;
+          error = null;
+        }
+      }
+
+      // If database returned an explicit error (network, permission, or unrecoverable error)
+      if (error) {
+        console.warn('[Social] searchUsersByMaybeWeId database error:', error.message || error);
+        const errResult = [];
+        errResult.success = false;
+        errResult.error = error.message || 'Database connection error';
+        return errResult;
+      }
+
+      if (!Array.isArray(data)) {
+        const emptyResult = [];
+        emptyResult.success = true;
+        return emptyResult;
+      }
+
+      // 3. Filter by privacy settings & blocked users
+      const candidateIds = data.map((u) => u.id).filter((id) => !excludedUserIds.has(id));
+      if (candidateIds.length === 0) {
+        const emptyResult = [];
+        emptyResult.success = true;
+        return emptyResult;
+      }
+
+      const { data: privacyRows } = await supabase
+        .from('user_privacy_settings')
+        .select('user_id, discovery_visibility, profile_visibility')
+        .in('user_id', candidateIds);
+
+      const privacyMap = new Map();
+      if (Array.isArray(privacyRows)) {
+        privacyRows.forEach((p) => privacyMap.set(p.user_id, p));
+      }
+
+      const validUsers = [];
+      const seenUserIds = new Set();
+      for (const user of data) {
+        if (!user.id || excludedUserIds.has(user.id) || seenUserIds.has(user.id)) continue;
+        seenUserIds.add(user.id);
+        const privacy = privacyMap.get(user.id);
+        // If user explicitly turned off discovery_visibility, respect their privacy
+        if (privacy && privacy.discovery_visibility === false) continue;
+
+        // Use real username if set, else fallback to unique name + id handle
+        const handle = user.username
+          ? `@${user.username}`
+          : `@${(user.name || 'traveler').toLowerCase().replace(/\s+/g, '_')}_${user.id.substring(0, 4)}`;
+
+        validUsers.push({
+          id: user.id,
+          name: user.name || 'Traveler',
+          username: user.username || null,
+          handle,
+          avatar_url: user.avatar_url,
+          bio: user.bio,
+          verification_status: user.verification_status,
+          trust_score: user.trust_score || 5.0,
+        });
+      }
+
+      // Sort exact username match first, then exact name match, prefix match, then partial matches
+      validUsers.sort((a, b) => {
+        const lowerQ = cleanQuery.toLowerCase();
+        const aUser = (a.username || '').toLowerCase();
+        const bUser = (b.username || '').toLowerCase();
+        const aName = (a.name || '').toLowerCase();
+        const bName = (b.name || '').toLowerCase();
+
+        if (aUser === lowerQ && bUser !== lowerQ) return -1;
+        if (bUser === lowerQ && aUser !== lowerQ) return 1;
+        if (aName === lowerQ && bName !== lowerQ) return -1;
+        if (bName === lowerQ && aName !== lowerQ) return 1;
+
+        if (aUser.startsWith(lowerQ) && !bUser.startsWith(lowerQ)) return -1;
+        if (bUser.startsWith(lowerQ) && !aUser.startsWith(lowerQ)) return 1;
+        if (aName.startsWith(lowerQ) && !bName.startsWith(lowerQ)) return -1;
+        if (bName.startsWith(lowerQ) && !aName.startsWith(lowerQ)) return 1;
+        return 0;
+      });
+
+      validUsers.success = true;
+      return validUsers;
+    } catch (err) {
+      console.warn('[Social] searchUsersByMaybeWeId exception:', err);
+      const exResult = [];
+      exResult.success = false;
+      exResult.error = err.message || 'Network exception during search';
+      return exResult;
+    }
+  }
+
+  // Demo fallback — search strictly on username and handle, maintaining display names visible
+  try {
+    const { DEMO_TRAVELERS } = require('./demoData.js');
+    if (!Array.isArray(DEMO_TRAVELERS)) return [];
+
+    const lowerQuery = cleanQuery.toLowerCase();
+    const demoFiltered = DEMO_TRAVELERS
+      .filter((t) => t.id !== currentUserId)
+      .filter((t) => {
+        const usernameMatch = t.username?.toLowerCase().includes(lowerQuery);
+        const handleMatch = (t.handle || '').toLowerCase().replace(/^@/, '').includes(lowerQuery);
+        const idMatch = t.id?.toLowerCase().includes(lowerQuery);
+        return usernameMatch || handleMatch || idMatch;
+      })
+      .map((t) => ({
+        id: t.id,
+        name: t.name,
+        username: t.username || t.handle?.replace(/^@/, '') || null,
+        handle: t.handle ? (t.handle.startsWith('@') ? t.handle : `@${t.handle}`) : `@${t.name.toLowerCase().replace(/\s+/g, '_')}`,
+        avatar_url: t.avatar_url,
+        bio: t.bio,
+        verification_status: t.verification_status,
+        trust_score: t.trust_score || 5.0,
+      }));
+
+    demoFiltered.sort((a, b) => {
+      const aUser = (a.username || a.handle || '').toLowerCase().replace(/^@/, '');
+      const bUser = (b.username || b.handle || '').toLowerCase().replace(/^@/, '');
+      if (aUser === lowerQuery && bUser !== lowerQuery) return -1;
+      if (bUser === lowerQuery && aUser !== lowerQuery) return 1;
+      return 0;
+    });
+
+    return demoFiltered;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Loads real discoverable travelers for Suggested / People You Might Know & Trending Explorers.
+ * Strict Privacy, Eligibility & Security:
+ * - Only verified real registered user accounts (verification_status = 'verified')
+ *   which excludes test/diagnostic fixtures according to platform policy.
+ * - Honors user_privacy_settings.discovery_visibility.
+ * - Honors safety blocks.
+ * - Mutual followers calculated from genuine follows table (no fabricated counts).
+ * - Trending explorers sorted by genuine follower count (no fake numbers, capped at 3-4).
+ * - Does not invent fake users.
+ */
+export async function getDiscoverableTravelers(currentUserId) {
+  if (isSupabaseConfigured && currentUserId && isValidUUID(currentUserId)) {
+    try {
+      // 1. Mutually blocked IDs
+      const { data: blockedRows } = await supabase
+        .from('blocked_users')
+        .select('blocked_id, blocker_id')
+        .or(`blocker_id.eq.${currentUserId},blocked_id.eq.${currentUserId}`);
+
+      const excludedUserIds = new Set([currentUserId]);
+      if (Array.isArray(blockedRows)) {
+        blockedRows.forEach((r) => {
+          if (r.blocker_id === currentUserId) excludedUserIds.add(r.blocked_id);
+          if (r.blocked_id === currentUserId) excludedUserIds.add(r.blocker_id);
+        });
+      }
+
+      // 2. Fetch authenticated user's existing followings to exclude from suggestions
+      const { data: myFollows } = await supabase
+        .from('follows')
+        .select('following_id')
+        .eq('follower_id', currentUserId);
+
+      const alreadyFollowingIds = new Set();
+      if (Array.isArray(myFollows)) {
+        myFollows.forEach((f) => alreadyFollowingIds.add(f.following_id));
+      }
+
+      // 3. Fetch verified real users (strictly excludes unverified/test fixtures)
+      const { data: users, error } = await supabase
+        .from('users')
+        .select('id, name, avatar_url, bio, verification_status, trust_score, travel_styles')
+        .eq('verification_status', 'verified')
+        .neq('id', currentUserId)
+        .limit(40);
+
+      if (error || !Array.isArray(users)) {
+        return { suggested: [], trending: [] };
+      }
+
+      const candidateIds = users.map((u) => u.id).filter((id) => !excludedUserIds.has(id));
+      if (candidateIds.length === 0) return { suggested: [], trending: [] };
+
+      // 4. Privacy filter
+      const { data: privacyRows } = await supabase
+        .from('user_privacy_settings')
+        .select('user_id, discovery_visibility')
+        .in('user_id', candidateIds);
+
+      const privacyMap = new Map();
+      if (Array.isArray(privacyRows)) {
+        privacyRows.forEach((p) => privacyMap.set(p.user_id, p));
+      }
+
+      const eligibleUsers = users.filter((u) => {
+        if (excludedUserIds.has(u.id)) return false;
+        const p = privacyMap.get(u.id);
+        return !p || p.discovery_visibility !== false;
+      });
+
+      if (eligibleUsers.length === 0) {
+        return { suggested: [], trending: [] };
+      }
+
+      // 5. Query genuine follow relationships for mutual follow calculation and follower counts
+      const { data: followsData } = await supabase
+        .from('follows')
+        .select('follower_id, following_id');
+
+      // Map of user -> Set of followers
+      const followersMap = new Map();
+      // Map of user -> Set of followings
+      const followingMap = new Map();
+
+      if (Array.isArray(followsData)) {
+        followsData.forEach(({ follower_id, following_id }) => {
+          if (!followersMap.has(following_id)) followersMap.set(following_id, new Set());
+          followersMap.get(following_id).add(follower_id);
+
+          if (!followingMap.has(follower_id)) followingMap.set(follower_id, new Set());
+          followingMap.get(follower_id).add(following_id);
+        });
+      }
+
+      // My followings set
+      const myFollowingSet = followingMap.get(currentUserId) || new Set();
+
+      // Calculate genuine mutual connections for "People You Might Know"
+      const mutualUsers = [];
+      const nonMutualUsers = [];
+
+      eligibleUsers.forEach((u) => {
+        // Exclude if already followed
+        if (alreadyFollowingIds.has(u.id)) return;
+
+        const theirFollowers = followersMap.get(u.id) || new Set();
+        // Intersection of (my followings) and (their followers)
+        let mutualCount = 0;
+        theirFollowers.forEach((fId) => {
+          if (myFollowingSet.has(fId)) {
+            mutualCount++;
+          }
+        });
+
+        const followerCount = theirFollowers.size;
+        const formattedUser = {
+          id: u.id,
+          name: u.name || 'Traveler',
+          handle: `@${(u.name || 'traveler').toLowerCase().replace(/\s+/g, '_')}`,
+          avatar_url: u.avatar_url,
+          bio: u.bio,
+          verification_status: u.verification_status,
+          trust_score: u.trust_score || 5.0,
+          mutualCount,
+          followerCount,
+        };
+
+        if (mutualCount > 0) {
+          mutualUsers.push(formattedUser);
+        } else {
+          nonMutualUsers.push(formattedUser);
+        }
+      });
+
+      // Sort mutual users by highest mutual count descending, capped at 3-4
+      mutualUsers.sort((a, b) => b.mutualCount - a.mutualCount);
+      const suggested = mutualUsers.slice(0, 4);
+
+      // IDs already in suggested
+      const suggestedIds = new Set(suggested.map((u) => u.id));
+
+      // 6. "Trending Explorers": Ranked by genuine follower count from follows table
+      // Exclude users already suggested and current user and already followed
+      const trendingCandidates = eligibleUsers
+        .filter((u) => !suggestedIds.has(u.id) && !alreadyFollowingIds.has(u.id))
+        .map((u) => {
+          const followerCount = (followersMap.get(u.id) || new Set()).size;
+          return {
+            id: u.id,
+            name: u.name || 'Traveler',
+            handle: `@${(u.name || 'traveler').toLowerCase().replace(/\s+/g, '_')}`,
+            avatar_url: u.avatar_url,
+            bio: u.bio,
+            verification_status: u.verification_status,
+            trust_score: u.trust_score || 5.0,
+            followerCount,
+          };
+        });
+
+      // Sort by genuine follower count descending
+      trendingCandidates.sort((a, b) => b.followerCount - a.followerCount);
+      const trending = trendingCandidates.slice(0, 4);
+
+      return {
+        suggested, // Empty array if 0 genuine mutual relationships exist
+        trending,  // Real verified users ranked by true follower count, max 3-4
+      };
+    } catch (err) {
+      console.warn('[Social] getDiscoverableTravelers error:', err);
+      return { suggested: [], trending: [] };
+    }
+  }
+
+  // Demo fallback
+  try {
+    const { DEMO_TRAVELERS } = require('./demoData.js');
+    if (!Array.isArray(DEMO_TRAVELERS)) return { suggested: [], trending: [] };
+
+    const filtered = DEMO_TRAVELERS.filter((t) => t.id !== currentUserId).map((t) => ({
+      id: t.id,
+      name: t.name,
+      handle: `@${t.name.toLowerCase().replace(/\s+/g, '_')}`,
+      avatar_url: t.avatar_url,
+      bio: t.bio,
+      verification_status: t.verification_status,
+      trust_score: t.trust_score || 5.0,
+      mutualCount: 0,
+      followerCount: 0,
+    }));
+
+    return {
+      suggested: [],
+      trending: filtered.slice(0, 4),
+    };
+  } catch {
+    return { suggested: [], trending: [] };
+  }
 }
 
 // ----------------------------------------------------------------------------
@@ -437,6 +902,203 @@ export async function invalidateCountsCache(userId) {
   } catch {}
 }
 
+/**
+ * Fetch a genuine traveler's public profile from Supabase by user ID
+ * Returns their real name, avatar, bio, handle, verification status, trust score, etc.
+ * Uses authoritative public.users table with safe schema column querying.
+ */
+export async function getUserProfileById(userId) {
+  if (!userId) return null;
+
+  // 1. Sanitize and extract user identifier
+  const rawId = typeof userId === 'object' && userId !== null
+    ? (userId.id || userId.user_id || userId.userId || userId.uid)
+    : userId;
+
+  let cleanId = String(rawId || '').trim();
+  try {
+    cleanId = decodeURIComponent(cleanId).trim();
+  } catch {}
+
+  // Strip leading/trailing quotes, brackets, braces, and @
+  cleanId = cleanId.replace(/^['"{\[@]+|['"}\]]+$/g, '').trim();
+
+  // Reject placeholder values or empty IDs
+  if (
+    !cleanId ||
+    cleanId.toLowerCase() === 'id' ||
+    cleanId === '[id]' ||
+    cleanId === ':id' ||
+    cleanId === 'undefined' ||
+    cleanId === 'null' ||
+    cleanId.startsWith('[')
+  ) {
+    return null;
+  }
+
+  if (isSupabaseConfigured) {
+    try {
+      let data = null;
+      let error = null;
+
+      if (isValidUUID(cleanId)) {
+        // Direct indexed UUID lookup
+        // 1. Try public_user_profiles view (from Migration 29)
+        try {
+          const viewRes = await supabase
+            .from('public_user_profiles')
+            .select('*')
+            .eq('id', cleanId)
+            .maybeSingle();
+          if (!viewRes.error && viewRes.data) {
+            data = viewRes.data;
+          }
+        } catch {}
+
+        // 2. Query public.users directly
+        if (!data) {
+          const res = await supabase
+            .from('users')
+            .select('*')
+            .eq('id', cleanId)
+            .maybeSingle();
+
+          if (!res.error && res.data) {
+            data = res.data;
+          } else {
+            // Fallback: query core guaranteed columns if select('*') encountered schema-cache issues
+            const coreRes = await supabase
+              .from('users')
+              .select('id, name, avatar_url, bio, verification_status, trust_score')
+              .eq('id', cleanId)
+              .maybeSingle();
+            if (!coreRes.error && coreRes.data) {
+              data = coreRes.data;
+            } else {
+              error = res?.error || coreRes?.error;
+            }
+          }
+        }
+      } else {
+        // Identifier is not a full UUID (could be @username, username, name, or UUID prefix like 16bb)
+        const cleanLookup = cleanId.replace(/^@/, '').trim();
+
+        // 1. Check if identifier is or ends with a hex UUID suffix / prefix (e.g. "16bb" or "_16bb")
+        const hexMatch = cleanLookup.match(/([0-9a-f]{4,8})$/i);
+        if (hexMatch) {
+          const hexPrefix = hexMatch[1].toLowerCase();
+          try {
+            const prefixRes = await supabase
+              .from('users')
+              .select('*')
+              .ilike('id', `${hexPrefix}%`)
+              .limit(5);
+            if (Array.isArray(prefixRes.data) && prefixRes.data.length > 0) {
+              data = prefixRes.data[0];
+            }
+          } catch {}
+        }
+
+        // 2. Try looking up by username (public_user_profiles, then users table)
+        if (!data) {
+          try {
+            const uViewRes = await supabase
+              .from('public_user_profiles')
+              .select('*')
+              .ilike('username', cleanLookup)
+              .maybeSingle();
+            if (!uViewRes.error && uViewRes.data) {
+              data = uViewRes.data;
+            }
+          } catch {}
+        }
+
+        if (!data) {
+          try {
+            const uTableRes = await supabase
+              .from('users')
+              .select('*')
+              .ilike('username', cleanLookup)
+              .maybeSingle();
+            if (!uTableRes.error && uTableRes.data) {
+              data = uTableRes.data;
+            }
+          } catch {}
+        }
+
+        // 3. Try matching by full or partial name
+        if (!data) {
+          const nameQuery = cleanLookup.replace(/_/g, ' ');
+          try {
+            const nameRes = await supabase
+              .from('users')
+              .select('*')
+              .ilike('name', `%${nameQuery}%`)
+              .limit(5);
+            if (Array.isArray(nameRes.data) && nameRes.data.length > 0) {
+              data = nameRes.data[0];
+            }
+          } catch {}
+        }
+      }
+
+      if (error) {
+        console.warn('[Social] getUserProfileById DB query notice:', error.message || error);
+      }
+
+      if (data && data.id) {
+        let privacy = null;
+        try {
+          const { data: pData } = await supabase
+            .from('user_privacy_settings')
+            .select('profile_visibility, discovery_visibility, live_location_default_mode')
+            .eq('user_id', data.id)
+            .maybeSingle();
+          if (pData) privacy = pData;
+        } catch {}
+
+        const handle = data.username
+          ? `@${data.username}`
+          : `@${(data.name || 'traveler').toLowerCase().replace(/\s+/g, '_')}_${data.id.substring(0, 4)}`;
+
+        // STRICT SECURITY REQUIREMENT: Protect sensitive date_of_birth and gender_custom from public exposure
+        const { date_of_birth, gender_custom, ...safeData } = data;
+
+        return {
+          ...safeData,
+          username: data.username || null,
+          city: data.home_city || data.city || null,
+          state: data.home_state || data.state || null,
+          handle,
+          is_verified: data.verification_status === 'verified',
+          privacy,
+        };
+      }
+    } catch (err) {
+      console.warn('[Social] getUserProfileById exception:', err);
+    }
+  }
+
+  // Offline / Demo fallback
+  try {
+    const { DEMO_TRAVELERS } = require('./demoData.js');
+    if (Array.isArray(DEMO_TRAVELERS)) {
+      const found = DEMO_TRAVELERS.find(
+        (t) => t.id === cleanId || t.handle === cleanId || `@${t.handle}` === cleanId
+      );
+      if (found) {
+        return {
+          ...found,
+          handle: found.handle ? (found.handle.startsWith('@') ? found.handle : `@${found.handle}`) : `@${(found.name || 'traveler').toLowerCase().replace(/\s+/g, '_')}`,
+          is_verified: found.verification_status === 'verified',
+        };
+      }
+    }
+  } catch {}
+
+  return null;
+}
+
 export default {
   followUser,
   unfollowUser,
@@ -444,5 +1106,8 @@ export default {
   getFollowCounts,
   fetchFollowers,
   fetchFollowing,
+  searchUsersByMaybeWeId,
+  getDiscoverableTravelers,
+  getUserProfileById,
   invalidateCountsCache,
 };

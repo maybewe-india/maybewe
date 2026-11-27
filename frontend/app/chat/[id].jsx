@@ -17,8 +17,12 @@ import {
   Dimensions,
   Alert,
   Image,
+  ImageBackground,
   Modal,
+  AppState,
 } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -36,11 +40,15 @@ import HangoutDetailModal from '../../components/HangoutDetailModal';
 import LiveLocationCard from '../../components/LiveLocationCard';
 import LiveLocationConsentModal from '../../components/LiveLocationConsentModal';
 import LiveLocationMapModal from '../../components/LiveLocationMapModal';
-import { getActiveLiveLocationSession, formatRemainingTime } from '../../lib/liveLocation.js';
+import {
+  getActiveLiveLocationSession,
+  formatRemainingTime,
+  subscribeToLiveLocation,
+} from '../../lib/liveLocation.js';
 
 import { useAuth } from '../../lib/authContext';
 import { useTheme } from '../../lib/themeContext';
-import { isSupabaseConfigured, isValidUUID } from '../../lib/supabaseClient';
+import { supabase, isSupabaseConfigured, isValidUUID } from '../../lib/supabaseClient';
 import {
   fetchGroupMessages,
   sendChatMessage,
@@ -54,6 +62,7 @@ import { getMessages, sendMessage, subscribeToMessages } from '../../lib/message
 import { scanMessageForSafety } from '../../lib/safety';
 
 const { width: SCREEN_W } = Dimensions.get('window');
+const HERO_IMAGE = require('../../assets/images/dest_ladakh.jpg');
 
 export default function ChatScreen() {
   const router = useRouter();
@@ -72,7 +81,7 @@ export default function ChatScreen() {
     partnerId: paramPartnerId,
   } = useLocalSearchParams();
 
-  const { user, profile } = useAuth();
+  const { session, user, profile } = useAuth();
   const { colors, isDark } = useTheme();
 
   const [messages, setMessages] = useState([]);
@@ -90,6 +99,8 @@ export default function ChatScreen() {
   const [liveLocationMapVisible, setLiveLocationMapVisible] = useState(false);
   const [activeLiveSession, setActiveLiveSession] = useState(null);
   const [selectedMapSession, setSelectedMapSession] = useState(null);
+  const [stopToastMessage, setStopToastMessage] = useState(null);
+  const toastTimeoutRef = useRef(null);
 
   // Travel detail modals
   const [selectedPlaceId, setSelectedPlaceId] = useState(null);
@@ -99,12 +110,55 @@ export default function ChatScreen() {
 
   const flatListRef = useRef(null);
 
-  const currentUserId = user?.id || 'user-demo-priya';
-  const currentUserName = user?.user_metadata?.name || 'Priya Sharma';
-  const currentUserAvatar = user?.user_metadata?.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500';
+  const currentUserId = user?.id || session?.user?.id || profile?.id || (!isSupabaseConfigured ? 'user-demo-priya' : null);
+  const currentUserName = profile?.name || user?.user_metadata?.name || 'Explorer';
+  const currentUserAvatar = profile?.avatar_url || user?.user_metadata?.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500';
 
-  const resolvedId = conversationId || 'group-goa-circle';
-  const isGroupChat = resolvedId.startsWith('group-') || isGroup === true || isGroup === 'true' || Boolean(paramChatGroupId);
+  const [groupMetadata, setGroupMetadata] = useState(null);
+  const [groupMembersCount, setGroupMembersCount] = useState(0);
+
+  const resolvedId = Array.isArray(conversationId) ? conversationId[0] : (conversationId || 'group-goa-circle');
+  const isGroupChat =
+    resolvedId.startsWith('group-') ||
+    resolvedId.startsWith('direct-') ||
+    isGroup === true ||
+    isGroup === 'true' ||
+    Boolean(paramChatGroupId) ||
+    Boolean(groupMetadata && groupMetadata.is_direct === false);
+
+  // Resolve real chat_groups metadata & participant count from Supabase when opening by UUID
+  useEffect(() => {
+    let active = true;
+    const lookupId = paramChatGroupId && isValidUUID(paramChatGroupId) ? paramChatGroupId : resolvedId;
+    if (!isSupabaseConfigured || !isValidUUID(lookupId) || paramMatchId) return undefined;
+
+    (async () => {
+      try {
+        const { data: grp } = await supabase
+          .from('chat_groups')
+          .select('id, name, description, avatar_url, trip_id, is_direct, creator_id')
+          .eq('id', lookupId)
+          .maybeSingle();
+
+        if (!active || !grp) return;
+
+        const { data: mems } = await supabase
+          .from('chat_group_members')
+          .select('user_id, role')
+          .eq('group_id', grp.id);
+
+        if (!active) return;
+        setGroupMetadata(grp);
+        setGroupMembersCount(Array.isArray(mems) ? mems.length : 0);
+      } catch (err) {
+        console.warn('Error loading chat group metadata:', err);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [resolvedId, paramChatGroupId, paramMatchId]);
 
   // Authorized target channel resolution:
   // Disambiguates between Chat Group UUID, Match UUID, and Target User UUID
@@ -120,9 +174,9 @@ export default function ChatScreen() {
     ? paramPartnerId
     : null;
 
-  const displayName = partnerName || (isGroupChat ? 'North Goa Sunset Circle' : 'Alex Chen');
-  const displayAvatar = partnerAvatar || (isGroupChat ? 'https://images.unsplash.com/photo-1512343879784-a960bf40e7f2?w=500' : 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500');
-  const displayDestination = destination || 'Goa, India';
+  const displayName = groupMetadata?.name || partnerName || (isGroupChat ? 'Trip Group Chat' : 'Direct Chat');
+  const displayAvatar = groupMetadata?.avatar_url || partnerAvatar || (isGroupChat ? 'https://images.unsplash.com/photo-1512343879784-a960bf40e7f2?w=500' : 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500');
+  const displayDestination = destination || (groupMembersCount > 0 ? `${groupMembersCount} ${groupMembersCount === 1 ? 'participant' : 'participants'}` : 'Trip Circle');
 
   // Load chat history & initialize realtime subscription
   const loadChat = useCallback(async () => {
@@ -149,11 +203,14 @@ export default function ChatScreen() {
     }
   }, [resolvedId, isGroupChat, currentUserId, targetChatGroupId, targetMatchId, targetUserId]);
 
+  const loadChatRef = useRef(loadChat);
+  loadChatRef.current = loadChat;
+
   useEffect(() => {
     let isMounted = true;
     let cleanup = () => {};
 
-    loadChat();
+    loadChatRef.current();
 
     // Subscribe to Realtime messages and reactions
     if (isGroupChat || resolvedId.startsWith('direct-')) {
@@ -164,17 +221,37 @@ export default function ChatScreen() {
             if (prev.some((m) => m.id === newMsg.id)) return prev;
             return [...prev, newMsg];
           });
+          const isUnexpired = newMsg.metadata?.expires_at && new Date(newMsg.metadata.expires_at).getTime() > Date.now();
+          if (newMsg.message_type === 'live_location_share' && newMsg.metadata?.status === 'active' && isUnexpired) {
+            setActiveLiveSession(newMsg.metadata);
+          }
+          if (
+            newMsg.message_type === 'live_location_stop' ||
+            (newMsg.metadata?.status === 'stopped' && (newMsg.metadata?.live_session_id || newMsg.metadata?.id))
+          ) {
+            const stoppedId = newMsg.metadata?.live_session_id || newMsg.metadata?.id;
+            setActiveLiveSession((prev) => (prev?.id === stoppedId ? null : prev));
+            setSelectedMapSession((prev) => (prev?.id === stoppedId ? { ...prev, status: 'stopped', latitude: null, longitude: null } : prev));
+            setLiveLocationMapVisible(false);
+            triggerStopToast('Live location sharing stopped');
+            loadChatRef.current();
+          }
+          // Keep read watermark up to date for messages read while viewing
+          markConversationRead(resolvedId, currentUserId);
+          if (paramChatGroupId && paramChatGroupId !== resolvedId) {
+            markConversationRead(paramChatGroupId, currentUserId);
+          }
           setTimeout(() => {
             flatListRef.current?.scrollToEnd({ animated: true });
           }, 150);
         },
         onReaction: () => {
           if (!isMounted) return;
-          loadChat();
+          loadChatRef.current();
         },
         onMemberChange: () => {
           if (!isMounted) return;
-          loadChat();
+          loadChatRef.current();
         },
       });
     } else {
@@ -184,14 +261,51 @@ export default function ChatScreen() {
           if (prev.some((m) => m.id === newMsg.id)) return prev;
           return [...prev, newMsg];
         });
+        const isUnexpired = newMsg.metadata?.expires_at && new Date(newMsg.metadata.expires_at).getTime() > Date.now();
+        if (newMsg.message_type === 'live_location_share' && newMsg.metadata?.status === 'active' && isUnexpired) {
+          setActiveLiveSession(newMsg.metadata);
+        }
+        if (
+          newMsg.message_type === 'live_location_stop' ||
+          (newMsg.metadata?.status === 'stopped' && (newMsg.metadata?.live_session_id || newMsg.metadata?.id))
+        ) {
+          const stoppedId = newMsg.metadata?.live_session_id || newMsg.metadata?.id;
+          setActiveLiveSession((prev) => (prev?.id === stoppedId ? null : prev));
+          setSelectedMapSession((prev) => (prev?.id === stoppedId ? { ...prev, status: 'stopped', latitude: null, longitude: null } : prev));
+          setLiveLocationMapVisible(false);
+          triggerStopToast('Live location sharing stopped');
+          loadChatRef.current();
+        }
       });
     }
 
     return () => {
       isMounted = false;
       cleanup();
+      // Update read status upon leaving the chat
+      if (isGroupChat || resolvedId.startsWith('direct-')) {
+        markConversationRead(resolvedId, currentUserId);
+        if (paramChatGroupId && paramChatGroupId !== resolvedId) {
+          markConversationRead(paramChatGroupId, currentUserId);
+        }
+      }
     };
-  }, [resolvedId, isGroupChat, loadChat]);
+  }, [resolvedId, isGroupChat]);
+
+  // App foreground/background transition handler: re-synchronize live location & chat on return
+  useEffect(() => {
+    const handleAppStateChange = (nextAppState) => {
+      if (nextAppState === 'active') {
+        loadChatRef.current();
+      }
+    };
+    const sub = AppState.addEventListener('change', handleAppStateChange);
+    return () => {
+      if (sub && typeof sub.remove === 'function') {
+        sub.remove();
+      }
+    };
+  }, []);
 
   // Input change with safety scanner
   const handleTextChange = (text) => {
@@ -500,6 +614,39 @@ export default function ChatScreen() {
     }
   };
 
+  // Direct Gallery Photo Picker
+  const handlePickDirectImage = async () => {
+    try {
+      if (isSupabaseConfigured && profile && profile.verification_status !== 'verified') {
+        Alert.alert(
+          'Identity Verification Required',
+          'You must verify your government ID and selfie before sharing photos with travelers.',
+          [
+            { text: 'Later', style: 'cancel' },
+            { text: 'Verify Now', onPress: () => router.push('/(auth)/verification') },
+          ]
+        );
+        return;
+      }
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Permission Denied', 'Camera roll permissions are required to share photographs.');
+        return;
+      }
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        allowsEditing: true,
+        quality: 0.8,
+      });
+      if (!res.canceled && res.assets && res.assets[0]?.uri) {
+        await handleSharePhoto(res.assets[0].uri, '');
+      }
+    } catch (err) {
+      console.warn('Direct image picker error:', err);
+      Alert.alert('Sharing Error', 'Unable to pick photo from gallery.');
+    }
+  };
+
   const handleOpenSharePicker = () => {
     if (isSupabaseConfigured && profile && profile.verification_status !== 'verified') {
       Alert.alert(
@@ -526,8 +673,56 @@ export default function ChatScreen() {
     setLiveLocationConsentVisible(true);
   };
 
+  const triggerStopToast = useCallback((msg = 'Live location sharing stopped') => {
+    if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
+    setStopToastMessage(msg);
+    toastTimeoutRef.current = setTimeout(() => {
+      setStopToastMessage(null);
+    }, 3500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
+    };
+  }, []);
+
+  // Subscribe to real-time status updates for the currently active live session
+  useEffect(() => {
+    if (!activeLiveSession?.id || !isValidUUID(activeLiveSession.id)) return;
+    const unsubscribe = subscribeToLiveLocation(activeLiveSession.id, (updated) => {
+      if (updated?.status && updated.status !== 'active') {
+        setActiveLiveSession(null);
+        setSelectedMapSession((prev) => (prev?.id === activeLiveSession.id ? { ...prev, status: updated.status, latitude: null, longitude: null } : prev));
+        setLiveLocationMapVisible(false);
+        triggerStopToast('Live location sharing stopped');
+      }
+    });
+    return () => {
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  }, [activeLiveSession?.id, triggerStopToast]);
+
+  // Auto-clear activeLiveSession banner and map session when expires_at timestamp is reached
+  useEffect(() => {
+    if (!activeLiveSession?.expires_at) return;
+    const checkExpiry = () => {
+      if (Date.now() >= new Date(activeLiveSession.expires_at).getTime()) {
+        setActiveLiveSession(null);
+        setSelectedMapSession((prev) => (prev?.id === activeLiveSession.id ? { ...prev, status: 'expired', latitude: null, longitude: null } : prev));
+        setLiveLocationMapVisible(false);
+      }
+    };
+    checkExpiry();
+    const timer = setInterval(checkExpiry, 5000);
+    return () => clearInterval(timer);
+  }, [activeLiveSession?.id, activeLiveSession?.expires_at]);
+
   const handleLiveSessionStopped = (sessionId) => {
     setActiveLiveSession((prev) => (prev?.id === sessionId ? null : prev));
+    setSelectedMapSession((prev) => (prev?.id === sessionId ? { ...prev, status: 'stopped', latitude: null, longitude: null } : prev));
+    setLiveLocationMapVisible(false);
+    triggerStopToast('Live location sharing stopped');
     loadChat();
   };
 
@@ -701,7 +896,7 @@ export default function ChatScreen() {
                 >
                   <Image source={{ uri: photoUrl }} style={styles.imageAttachment} resizeMode="cover" />
                   <View style={styles.imageExpandBadge}>
-                    <Ionicons name="expand" size={13} color="#FAF8F3" />
+                    <Ionicons name="heart-outline" size={16} color="#FFFFFF" />
                   </View>
                 </TouchableOpacity>
               )}
@@ -734,6 +929,10 @@ export default function ChatScreen() {
                     setSelectedMapSession(sess || item.metadata);
                     setLiveLocationMapVisible(true);
                   }}
+                  onOpenMap={(sess) => {
+                    setSelectedMapSession(sess || item.metadata);
+                    setLiveLocationMapVisible(true);
+                  }}
                   onSessionStopped={handleLiveSessionStopped}
                 />
               )}
@@ -744,7 +943,7 @@ export default function ChatScreen() {
                   {formatTime(item.created_at)}
                 </Text>
                 {isMine && (
-                  <Ionicons name="checkmark-done" size={13} color="#C8B27A" style={{ marginLeft: 4 }} />
+                  <Ionicons name="checkmark-done" size={14} color="#FFFFFF" style={{ marginLeft: 4 }} />
                 )}
               </View>
             </TouchableOpacity>
@@ -777,18 +976,30 @@ export default function ChatScreen() {
   };
 
   return (
-    <View style={[styles.root, { backgroundColor: '#FAF8F3' }]}>
+    <View style={styles.root}>
+      {/* Background Mountain Atmosphere Image */}
+      <ImageBackground
+        source={HERO_IMAGE}
+        style={StyleSheet.absoluteFillObject}
+        resizeMode="cover"
+      >
+        <LinearGradient
+          colors={['rgba(244, 248, 252, 0.78)', 'rgba(238, 244, 250, 0.90)', 'rgba(232, 241, 250, 0.96)']}
+          style={StyleSheet.absoluteFillObject}
+        />
+      </ImageBackground>
+
       {/* Header */}
-      <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
+      <View style={[styles.header, { paddingTop: insets.top + 6 }]}>
         <View style={styles.headerLeft}>
           <TouchableOpacity onPress={() => router.back()} style={styles.backBtn} activeOpacity={0.7}>
-            <Ionicons name="arrow-back" size={20} color="#171817" />
+            <Ionicons name="arrow-back" size={22} color="#1A2B42" />
           </TouchableOpacity>
 
           <Avatar
             uri={displayAvatar}
             name={displayName}
-            size={42}
+            size={40}
             online={true}
             verified={partnerVerified === 'true' || partnerVerified === true}
           />
@@ -798,7 +1009,7 @@ export default function ChatScreen() {
               {displayName}
             </Text>
             <Text style={styles.headerSubtitle} numberOfLines={1}>
-              📍 {displayDestination}
+              Online
             </Text>
           </View>
         </View>
@@ -808,21 +1019,20 @@ export default function ChatScreen() {
             style={styles.headerIconBtn}
             activeOpacity={0.7}
             onPress={() => {
-              if (isSupabaseConfigured && profile && profile.verification_status !== 'verified') {
-                Alert.alert(
-                  'Identity Verification Required',
-                  'You must verify your government ID and selfie before sharing location.',
-                  [
-                    { text: 'Later', style: 'cancel' },
-                    { text: 'Verify Now', onPress: () => router.push('/(auth)/verification') },
-                  ]
-                );
-                return;
-              }
-              setLocationChoiceModalVisible(true);
+              Alert.alert('Video Call', 'Direct encrypted video calling is arriving in the next release.');
             }}
           >
-            <Ionicons name="location-outline" size={20} color="#171817" />
+            <Ionicons name="videocam-outline" size={22} color="#1A2B42" />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.headerIconBtn}
+            activeOpacity={0.7}
+            onPress={() => {
+              Alert.alert('Voice Call', 'Direct voice calling is arriving in the next release.');
+            }}
+          >
+            <Ionicons name="call-outline" size={20} color="#1A2B42" />
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -830,7 +1040,7 @@ export default function ChatScreen() {
             activeOpacity={0.7}
             onPress={() => setReportModalVisible(true)}
           >
-            <Ionicons name="shield-outline" size={20} color="#171817" />
+            <Ionicons name="ellipsis-vertical" size={20} color="#1A2B42" />
           </TouchableOpacity>
         </View>
       </View>
@@ -855,9 +1065,19 @@ export default function ChatScreen() {
           </View>
           <View style={styles.activeLiveBannerRight}>
             <Text style={styles.activeLiveBannerAction}>View Live Map</Text>
-            <Ionicons name="chevron-forward" size={13} color="#FAF8F3" />
+            <Ionicons name="chevron-forward" size={13} color="#0A84FF" />
           </View>
         </TouchableOpacity>
+      )}
+
+      {/* Clean Non-Blocking Live Location Stop Toast */}
+      {stopToastMessage && (
+        <View style={styles.stopToastContainer} pointerEvents="none">
+          <View style={styles.stopToastCard}>
+            <Ionicons name="checkmark-circle" size={17} color="#0A84FF" style={{ marginRight: 7 }} />
+            <Text style={styles.stopToastText}>{stopToastMessage}</Text>
+          </View>
+        </View>
       )}
 
       {/* Safety Warning Banner if triggered */}
@@ -917,36 +1137,76 @@ export default function ChatScreen() {
         )}
 
         <View style={[styles.composerContainer, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-          {/* Travel Objects Sharing Button (+) */}
-          <TouchableOpacity
-            style={styles.attachBtn}
-            activeOpacity={0.8}
-            onPress={handleOpenSharePicker}
-          >
-            <Ionicons name="add" size={22} color="#171817" />
-          </TouchableOpacity>
+          <View style={styles.composerPill}>
+            {/* Travel Objects Sharing Button (+) */}
+            <TouchableOpacity
+              style={styles.attachBtn}
+              activeOpacity={0.8}
+              onPress={handleOpenSharePicker}
+            >
+              <Ionicons name="add" size={20} color="#4A5568" />
+            </TouchableOpacity>
 
-          {/* Multiline Text Input */}
-          <View style={styles.inputFieldWrapper}>
+            {/* Multiline Text Input */}
             <TextInput
               style={styles.inputField}
-              placeholder="Coordinate journey, share ideas..."
-              placeholderTextColor="#A19E95"
+              placeholder="Message..."
+              placeholderTextColor="#8F9CAE"
               multiline
               value={inputText}
               onChangeText={handleTextChange}
             />
-          </View>
 
-          {/* Send Button */}
-          <TouchableOpacity
-            style={[styles.sendBtn, !inputText.trim() && styles.sendBtnDisabled]}
-            activeOpacity={0.8}
-            onPress={handleSend}
-            disabled={!inputText.trim()}
-          >
-            <Ionicons name="arrow-up" size={18} color="#FAF8F3" />
-          </TouchableOpacity>
+            {/* Right-side quick controls */}
+            <View style={styles.composerActions}>
+              <TouchableOpacity
+                style={styles.composerIconBtn}
+                activeOpacity={0.7}
+                onPress={() => {
+                  setInputText((prev) => (prev ? `${prev} 😊` : '😊'));
+                }}
+              >
+                <Ionicons name="happy-outline" size={21} color="#606F7B" />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.composerIconBtn}
+                activeOpacity={0.7}
+                onPress={handlePickDirectImage}
+              >
+                <Ionicons name="image-outline" size={21} color="#606F7B" />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.composerIconBtn}
+                activeOpacity={0.7}
+                onPress={() => setLocationChoiceModalVisible(true)}
+              >
+                <Ionicons name="location-outline" size={21} color="#606F7B" />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.composerIconBtn}
+                activeOpacity={0.7}
+                onPress={() => {
+                  Alert.alert('Voice Note', 'Voice messaging is coming in an upcoming release.');
+                }}
+              >
+                <Ionicons name="mic-outline" size={21} color="#606F7B" />
+              </TouchableOpacity>
+
+              {/* Send Button if text exists */}
+              {Boolean(inputText.trim()) && (
+                <TouchableOpacity
+                  style={styles.sendBtn}
+                  activeOpacity={0.8}
+                  onPress={handleSend}
+                >
+                  <Ionicons name="arrow-up" size={16} color="#FFFFFF" />
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
         </View>
       </KeyboardAvoidingView>
 
@@ -1022,9 +1282,18 @@ export default function ChatScreen() {
         <View style={styles.modalOverlayCenter}>
           <View style={[styles.choiceCard, SHADOWS.cardElevated]}>
             <View style={styles.choiceHeaderRow}>
-              <Text style={styles.choiceHeaderTitle}>Location Sharing</Text>
-              <TouchableOpacity onPress={() => setLocationChoiceModalVisible(false)}>
-                <Ionicons name="close" size={20} color="#77766F" />
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <View style={styles.choiceHeaderIconBadge}>
+                  <Ionicons name="location" size={18} color="#0A84FF" />
+                </View>
+                <Text style={styles.choiceHeaderTitle}>Share Location</Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => setLocationChoiceModalVisible(false)}
+                style={styles.choiceCloseBtn}
+                accessibilityLabel="Close"
+              >
+                <Ionicons name="close" size={18} color="#64748B" />
               </TouchableOpacity>
             </View>
             <Text style={styles.choiceHeaderSub}>Choose how to coordinate with your travel circle:</Text>
@@ -1037,14 +1306,19 @@ export default function ChatScreen() {
                 handleOpenLiveLocationConsent();
               }}
             >
-              <View style={[styles.choiceIconCircle, { backgroundColor: '#171817' }]}>
-                <Ionicons name="navigate" size={18} color="#C8B27A" />
+              <View style={[styles.choiceIconCircle, { backgroundColor: '#EFF6FF' }]}>
+                <Ionicons name="navigate" size={20} color="#0A84FF" />
               </View>
               <View style={{ flex: 1, marginLeft: 12 }}>
-                <Text style={styles.choiceOptionTitle}>Share Live Location</Text>
-                <Text style={styles.choiceOptionDesc}>Real-time foreground presence (15m, 1h, 4h). Ephemeral & safe.</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Text style={styles.choiceOptionTitle}>Share Live Location</Text>
+                  <View style={styles.liveBadgeMini}>
+                    <Text style={styles.liveBadgeMiniText}>LIVE</Text>
+                  </View>
+                </View>
+                <Text style={styles.choiceOptionDesc}>Real-time updates while MaybeWe is open (15m, 1h, 4h). Foreground only.</Text>
               </View>
-              <Ionicons name="chevron-forward" size={16} color="#77766F" />
+              <Ionicons name="chevron-forward" size={16} color="#94A3B8" />
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -1055,14 +1329,14 @@ export default function ChatScreen() {
                 setLocationModalVisible(true);
               }}
             >
-              <View style={[styles.choiceIconCircle, { backgroundColor: '#EBE6DC' }]}>
-                <Ionicons name="pin" size={18} color="#171817" />
+              <View style={[styles.choiceIconCircle, { backgroundColor: '#F1F5F9' }]}>
+                <Ionicons name="pin" size={20} color="#0A84FF" />
               </View>
               <View style={{ flex: 1, marginLeft: 12 }}>
                 <Text style={styles.choiceOptionTitle}>Share Meeting Landmark</Text>
-                <Text style={styles.choiceOptionDesc}>One-time static public cafe, station, or landmark.</Text>
+                <Text style={styles.choiceOptionDesc}>Send a static meeting point, café, or station pin.</Text>
               </View>
-              <Ionicons name="chevron-forward" size={16} color="#77766F" />
+              <Ionicons name="chevron-forward" size={16} color="#94A3B8" />
             </TouchableOpacity>
           </View>
         </View>
@@ -1155,9 +1429,9 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 16,
     paddingBottom: 12,
-    backgroundColor: '#FAF8F3',
+    backgroundColor: 'rgba(255, 255, 255, 0.88)',
     borderBottomWidth: 1,
-    borderBottomColor: '#E8E3D8',
+    borderBottomColor: 'rgba(10, 132, 255, 0.08)',
   },
   headerLeft: {
     flexDirection: 'row',
@@ -1169,22 +1443,24 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#F0ECE1',
+    backgroundColor: '#F0F4F8',
     alignItems: 'center',
     justifyContent: 'center',
   },
   headerTitleColumn: {
     flex: 1,
+    marginLeft: 2,
   },
   headerName: {
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '700',
-    color: '#171817',
+    color: '#1A2B42',
     letterSpacing: -0.2,
   },
   headerSubtitle: {
     fontSize: 12,
-    color: '#8A867E',
+    color: '#0A84FF',
+    fontWeight: '500',
     marginTop: 1,
   },
   headerRight: {
@@ -1196,26 +1472,28 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#F0ECE1',
+    backgroundColor: '#F0F4F8',
     alignItems: 'center',
     justifyContent: 'center',
   },
   messagesContainer: {
     paddingHorizontal: 16,
-    paddingTop: 12,
+    paddingTop: 14,
   },
   daySeparator: {
     alignSelf: 'center',
-    backgroundColor: '#EBE6DC',
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-    borderRadius: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
+    paddingHorizontal: 14,
+    paddingVertical: 5,
+    borderRadius: 14,
     marginVertical: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(10, 132, 255, 0.1)',
   },
   daySeparatorText: {
     fontSize: 11,
     fontWeight: '600',
-    color: '#77766F',
+    color: '#606F7B',
   },
   systemMessageWrapper: {
     marginVertical: 6,
@@ -1224,16 +1502,16 @@ const styles = StyleSheet.create({
   systemBubble: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F4F1EA',
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
     borderWidth: 1,
-    borderColor: '#E2DCD1',
+    borderColor: 'rgba(10, 132, 255, 0.12)',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 12,
   },
   systemText: {
     fontSize: 11,
-    color: '#65635C',
+    color: '#4A5568',
     fontWeight: '500',
   },
   messageRowWrapper: {
@@ -1259,34 +1537,44 @@ const styles = StyleSheet.create({
   senderNameLabel: {
     fontSize: 11,
     fontWeight: '600',
-    color: '#8A867E',
+    color: '#606F7B',
     marginBottom: 3,
     marginLeft: 4,
   },
   messageBubble: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingHorizontal: 15,
+    paddingVertical: 11,
     borderRadius: 18,
   },
   myBubble: {
-    backgroundColor: '#171817',
+    backgroundColor: '#156AD4',
     borderBottomRightRadius: 4,
+    shadowColor: '#0A84FF',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.15,
+    shadowRadius: 6,
+    elevation: 2,
   },
   theirBubble: {
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#E8E3D8',
+    borderColor: 'rgba(10, 132, 255, 0.08)',
     borderBottomLeftRadius: 4,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 4,
+    elevation: 1,
   },
   myMessageText: {
-    fontSize: 14,
-    color: '#FAF8F3',
+    fontSize: 14.5,
+    color: '#FFFFFF',
     lineHeight: 20,
     fontWeight: '500',
   },
   theirMessageText: {
-    fontSize: 14,
-    color: '#171817',
+    fontSize: 14.5,
+    color: '#1A2B42',
     lineHeight: 20,
     fontWeight: '400',
   },
@@ -1298,12 +1586,12 @@ const styles = StyleSheet.create({
   },
   myTimeText: {
     fontSize: 10,
-    color: 'rgba(250, 248, 243, 0.65)',
+    color: 'rgba(255, 255, 255, 0.75)',
     fontWeight: '500',
   },
   theirTimeText: {
     fontSize: 10,
-    color: '#8A867E',
+    color: '#8F9CAE',
     fontWeight: '500',
   },
   replyExcerptBox: {
@@ -1315,30 +1603,30 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   replyExcerptMine: {
-    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+    backgroundColor: 'rgba(255, 255, 255, 0.15)',
   },
   replyExcerptTheir: {
-    backgroundColor: '#F5F2EB',
+    backgroundColor: '#F0F4F8',
   },
   replyExcerptBar: {
     width: 3,
     height: '100%',
-    backgroundColor: '#C8B27A',
+    backgroundColor: '#0A84FF',
     borderRadius: 1.5,
   },
   replyExcerptSender: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#171817',
+    color: '#1A2B42',
   },
   replyExcerptContent: {
     fontSize: 11,
-    color: '#8A867E',
+    color: '#606F7B',
   },
   imageAttachmentBox: {
-    width: 220,
-    height: 140,
-    borderRadius: 10,
+    width: 250,
+    height: 160,
+    borderRadius: 16,
     overflow: 'hidden',
     marginBottom: 6,
     position: 'relative',
@@ -1349,12 +1637,12 @@ const styles = StyleSheet.create({
   },
   imageExpandBadge: {
     position: 'absolute',
-    bottom: 6,
-    right: 6,
-    backgroundColor: 'rgba(23, 24, 23, 0.75)',
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    top: 10,
+    right: 10,
+    backgroundColor: 'rgba(0, 0, 0, 0.45)',
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1421,17 +1709,17 @@ const styles = StyleSheet.create({
   reactionPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FAF8F3',
+    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#E2DCD1',
-    paddingHorizontal: 6,
+    borderColor: 'rgba(10, 132, 255, 0.15)',
+    paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 10,
     gap: 3,
   },
   reactionPillActive: {
-    borderColor: '#C8B27A',
-    backgroundColor: '#FDFCF7',
+    borderColor: '#0A84FF',
+    backgroundColor: '#EDF5FF',
   },
   reactionPillEmoji: {
     fontSize: 12,
@@ -1439,82 +1727,95 @@ const styles = StyleSheet.create({
   reactionPillCount: {
     fontSize: 10,
     fontWeight: '600',
-    color: '#77766F',
+    color: '#606F7B',
   },
   reactionPillCountActive: {
-    color: '#171817',
+    color: '#0A84FF',
     fontWeight: '700',
   },
   replyPreviewBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F0ECE1',
+    backgroundColor: '#FFFFFF',
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderTopWidth: 1,
-    borderTopColor: '#E2DCD1',
+    borderTopColor: 'rgba(10, 132, 255, 0.1)',
   },
   replyPreviewIndicator: {
     width: 3,
     height: 24,
-    backgroundColor: '#C8B27A',
+    backgroundColor: '#0A84FF',
     borderRadius: 1.5,
     marginRight: 8,
   },
   replyPreviewName: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#171817',
+    color: '#1A2B42',
   },
   replyPreviewText: {
     fontSize: 11,
-    color: '#8A867E',
+    color: '#606F7B',
   },
   replyDismissBtn: {
     padding: 4,
   },
   composerContainer: {
+    paddingHorizontal: 14,
+    paddingTop: 8,
+    backgroundColor: 'transparent',
+  },
+  composerPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FAF8F3',
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: '#E8E3D8',
-    gap: 8,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 28,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderWidth: 1,
+    borderColor: 'rgba(10, 132, 255, 0.12)',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    elevation: 3,
   },
   attachBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#F0ECE1',
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#F0F4F8',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: '#E2DCD1',
   },
-  inputFieldWrapper: {
+  inputField: {
     flex: 1,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: '#E2DCD1',
-    paddingHorizontal: 14,
+    fontSize: 14.5,
+    color: '#1A2B42',
+    paddingHorizontal: 10,
     paddingVertical: Platform.OS === 'ios' ? 8 : 4,
     maxHeight: 100,
   },
-  inputField: {
-    fontSize: 14,
-    color: '#171817',
-    padding: 0,
+  composerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
-  sendBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#171817',
+  composerIconBtn: {
+    width: 34,
+    height: 34,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  sendBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#0A84FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 4,
   },
   sendBtnDisabled: {
     opacity: 0.4,
@@ -1524,11 +1825,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#171817',
+    backgroundColor: '#EFF6FF',
     paddingHorizontal: 16,
-    paddingVertical: 9,
+    paddingVertical: 10,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(200, 178, 122, 0.3)',
+    borderBottomColor: '#BFDBFE',
   },
   activeLiveBannerLeft: {
     flexDirection: 'row',
@@ -1539,7 +1840,7 @@ const styles = StyleSheet.create({
     width: 14,
     height: 14,
     borderRadius: 7,
-    backgroundColor: 'rgba(200, 178, 122, 0.35)',
+    backgroundColor: 'rgba(10, 132, 255, 0.2)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1547,12 +1848,12 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 3,
-    backgroundColor: '#C8B27A',
+    backgroundColor: '#0A84FF',
   },
   activeLiveBannerText: {
     fontSize: 12,
     fontWeight: '600',
-    color: '#FAF8F3',
+    color: '#1E40AF',
   },
   activeLiveBannerRight: {
     flexDirection: 'row',
@@ -1560,14 +1861,39 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   activeLiveBannerAction: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
-    color: '#C8B27A',
+    color: '#0A84FF',
+  },
+  /* Clean Non-Blocking Live Location Stop Toast */
+  stopToastContainer: {
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+  },
+  stopToastCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: RADII.full,
+    borderWidth: 1,
+    borderColor: 'rgba(10, 132, 255, 0.2)',
+  },
+  stopToastText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 12.5,
+    color: '#0F172A',
+    fontWeight: '600',
   },
   /* Location Choice Modal */
   modalOverlayCenter: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
     alignItems: 'center',
     justifyContent: 'center',
     padding: 20,
@@ -1575,55 +1901,84 @@ const styles = StyleSheet.create({
   choiceCard: {
     width: '100%',
     maxWidth: 360,
-    backgroundColor: '#FAF8F3',
+    backgroundColor: '#FFFFFF',
     borderRadius: 20,
     padding: 20,
     borderWidth: 1,
-    borderColor: '#E8E3D8',
+    borderColor: '#E2E8F0',
   },
   choiceHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 4,
+    marginBottom: 6,
+  },
+  choiceHeaderIconBadge: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#EFF6FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  choiceCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   choiceHeaderTitle: {
     fontSize: 17,
     fontWeight: '700',
-    color: '#171817',
+    color: '#0F172A',
   },
   choiceHeaderSub: {
-    fontSize: 12,
-    color: '#77766F',
+    fontSize: 13,
+    color: '#64748B',
     marginBottom: 16,
+    lineHeight: 18,
   },
   choiceOptionBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
     padding: 14,
-    borderRadius: 14,
+    borderRadius: 16,
     marginBottom: 10,
     borderWidth: 1,
-    borderColor: '#E2DCD1',
+    borderColor: '#E2E8F0',
   },
   choiceIconCircle: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     alignItems: 'center',
     justifyContent: 'center',
   },
   choiceOptionTitle: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '700',
-    color: '#171817',
+    color: '#0F172A',
   },
   choiceOptionDesc: {
-    fontSize: 11,
-    color: '#77766F',
+    fontSize: 12,
+    color: '#64748B',
     marginTop: 2,
-    lineHeight: 15,
+    lineHeight: 16,
+  },
+  liveBadgeMini: {
+    backgroundColor: '#0A84FF',
+    borderRadius: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  liveBadgeMiniText: {
+    fontSize: 9,
+    fontWeight: '800',
+    color: '#FFFFFF',
+    letterSpacing: 0.5,
   },
   /* Verification Notice Bar */
   verificationNoticeBar: {

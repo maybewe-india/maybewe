@@ -8,6 +8,7 @@ import AsyncStorage from './safeStorage.js';
 import { supabase, isSupabaseConfigured, isValidUUID } from './supabaseClient.js';
 import { getPlaceById, getAllPlaces } from './places.js';
 import { getTripById } from './tripPlanner.js';
+import { resolveDestinationImageUri } from './destinationImageResolver.js';
 import { logNotificationEvent } from './notifications.js';
 import { uploadMedia, isLocalMediaUri, deleteMedia, CANONICAL_BUCKETS } from './storage.js';
 
@@ -216,7 +217,7 @@ async function getStoredReactions() {
 }
 
 // Helper: load stored user read watermarks
-async function getStoredReads() {
+export async function getStoredReads() {
   try {
     const raw = await AsyncStorage.getItem(CHAT_READS_KEY);
     if (raw) return JSON.parse(raw);
@@ -225,7 +226,7 @@ async function getStoredReads() {
 }
 
 // Helper: save read watermarks
-async function saveStoredReads(reads) {
+export async function saveStoredReads(reads) {
   try {
     await AsyncStorage.setItem(CHAT_READS_KEY, JSON.stringify(reads));
   } catch (err) {}
@@ -260,6 +261,7 @@ export async function fetchConversations(userId = 'user-demo-priya') {
         .eq('user_id', userId);
 
       if (!mErr && memberRows && memberRows.length > 0) {
+        const localReads = await getStoredReads();
         const conversations = [];
         for (const row of memberRows) {
           const g = row.chat_groups;
@@ -274,12 +276,36 @@ export async function fetchConversations(userId = 'user-demo-priya') {
             .limit(1)
             .single();
 
-          // Count unread messages
-          const { count: unreadCount } = await supabase
+          // Determine effective read watermark: max of DB last_read_at and local read timestamp
+          const localReadAt = localReads[`${g.id}_${userId}`];
+          const dbReadAt = row.last_read_at;
+          const effectiveReadAt = localReadAt && (!dbReadAt || localReadAt > dbReadAt)
+            ? localReadAt
+            : dbReadAt;
+
+          // Count unread messages (messages created after effectiveReadAt, excluding current user's own messages)
+          let unreadQuery = supabase
             .from('chat_messages')
             .select('id', { count: 'exact', head: true })
             .eq('group_id', g.id)
-            .gt('created_at', row.last_read_at || '1970-01-01');
+            .neq('sender_id', userId);
+
+          if (effectiveReadAt) {
+            unreadQuery = unreadQuery.gt('created_at', effectiveReadAt);
+          }
+
+          const { count: unreadCount } = await unreadQuery;
+
+          // If local watermark is newer than DB row, sync it to chat_group_members in the background
+          if (localReadAt && (!dbReadAt || localReadAt > dbReadAt)) {
+            supabase
+              .from('chat_group_members')
+              .update({ last_read_at: localReadAt })
+              .eq('group_id', g.id)
+              .eq('user_id', userId)
+              .then(() => {})
+              .catch(() => {});
+          }
 
           let lastMsgText = 'No messages yet';
           if (latestMsg) {
@@ -292,7 +318,14 @@ export async function fetchConversations(userId = 'user-demo-priya') {
             } else if (latestMsg.message_type === 'hangout_share') {
               lastMsgText = '🍷 Shared a meetup';
             } else if (latestMsg.message_type === 'live_location_share') {
-              lastMsgText = '📍 Live location shared';
+              const sessStatus = latestMsg.metadata?.status;
+              if (sessStatus === 'stopped' || latestMsg.content?.includes('stopped')) {
+                lastMsgText = '📍 Live location sharing stopped';
+              } else {
+                lastMsgText = '📍 Live location shared';
+              }
+            } else if (latestMsg.message_type === 'live_location_stop') {
+              lastMsgText = '📍 Live location sharing stopped';
             } else if (latestMsg.content) {
               lastMsgText = latestMsg.content;
             }
@@ -310,17 +343,21 @@ export async function fetchConversations(userId = 'user-demo-priya') {
             last_message: lastMsgText,
             last_message_time: latestMsg?.created_at || g.updated_at,
             unread_count: unreadCount || 0,
-            online: true,
+            online: false, // Honored by real presence only
           });
         }
         return conversations.sort((a, b) => new Date(b.last_message_time) - new Date(a.last_message_time));
       }
+
+      // If user has no conversations in database, honestly return empty list
+      return [];
     } catch (err) {
       console.warn('Supabase fetchConversations fallback to local:', err);
+      return [];
     }
   }
 
-  // Local / Demo mode fallback
+  // Local / Demo mode fallback — strictly when Supabase is NOT configured
   const groups = await getStoredGroups();
   const messagesMap = await getStoredMessagesMap();
   const reads = await getStoredReads();
@@ -344,6 +381,15 @@ export async function fetchConversations(userId = 'user-demo-priya') {
       else if (latest.message_type === 'hangout_share') preview = '🍷 Shared hangout plan';
       else if (latest.message_type === 'activity_share') preview = '📅 Shared itinerary activity';
       else if (latest.message_type === 'image') preview = '📷 Photo';
+      else if (latest.message_type === 'live_location_share') {
+        const sessStatus = latest.metadata?.status;
+        preview = (sessStatus === 'stopped' || latest.content?.includes('stopped'))
+          ? '📍 Live location sharing stopped'
+          : '📍 Live location shared';
+      }
+      else if (latest.message_type === 'live_location_stop') {
+        preview = '📍 Live location sharing stopped';
+      }
       else preview = latest.content;
     }
 
@@ -385,6 +431,66 @@ export async function fetchConversations(userId = 'user-demo-priya') {
  * 2. Get or create a direct 1:1 conversation between two users
  */
 export async function getOrCreateDirectChat(userId, targetUserId, targetUserInfo = {}) {
+  if (isSupabaseConfigured && isValidUUID(userId) && isValidUUID(targetUserId)) {
+    try {
+      // 1. Look for existing direct chat group where both users are members
+      const { data: myMemberships } = await supabase
+        .from('chat_group_members')
+        .select('group_id')
+        .eq('user_id', userId);
+
+      if (Array.isArray(myMemberships) && myMemberships.length > 0) {
+        const myGroupIds = myMemberships.map((m) => m.group_id);
+        const { data: targetMemberships } = await supabase
+          .from('chat_group_members')
+          .select('group_id, group:chat_groups(id, is_direct, name, avatar_url, updated_at)')
+          .eq('user_id', targetUserId)
+          .in('group_id', myGroupIds);
+
+        const found = targetMemberships?.find((m) => m.group?.is_direct);
+        if (found?.group?.id) {
+          return {
+            id: found.group.id,
+            name: targetUserInfo.name || found.group.name || 'Travel Companion',
+            avatar_url: targetUserInfo.avatar_url || found.group.avatar_url,
+            is_direct: true,
+          };
+        }
+      }
+
+      // 2. Create new direct chat group in Supabase
+      const { data: newGroup, error: groupErr } = await supabase
+        .from('chat_groups')
+        .insert([{
+          name: targetUserInfo.name || 'Traveler Chat',
+          description: 'Direct traveler conversation',
+          avatar_url: targetUserInfo.avatar_url || null,
+          creator_id: userId,
+          is_direct: true,
+        }])
+        .select()
+        .single();
+
+      if (!groupErr && newGroup) {
+        await supabase
+          .from('chat_group_members')
+          .insert([
+            { group_id: newGroup.id, user_id: userId, role: 'member' },
+            { group_id: newGroup.id, user_id: targetUserId, role: 'member' },
+          ]);
+
+        return {
+          id: newGroup.id,
+          name: targetUserInfo.name || newGroup.name,
+          avatar_url: targetUserInfo.avatar_url || newGroup.avatar_url,
+          is_direct: true,
+        };
+      }
+    } catch (err) {
+      console.warn('Error in getOrCreateDirectChat with Supabase:', err);
+    }
+  }
+
   const groups = await getStoredGroups();
   const existing = groups.find((g) =>
     g.is_direct &&
@@ -557,6 +663,347 @@ export async function getOrCreateHangoutChat(hangoutId, creatorId = 'user-demo-p
 }
 
 /**
+ * Get or create dedicated group chat for a trip.
+ * Guaranteed idempotency: links group to trip via trip_id in public.chat_groups.
+ * Sets trip creator as admin and member.
+ */
+export async function getOrCreateTripChat(tripId, creatorId = 'user-demo-priya', tripInfo = {}) {
+  if (!tripId) return { success: false, error: 'Invalid trip identifier.', unavailable: true };
+
+  const groupName = tripInfo.title || `${tripInfo.destination || 'Travel'} Trip Circle`;
+  const groupDesc = tripInfo.description || tripInfo.looking_for || `Travel circle for ${tripInfo.destination || 'our journey'}`;
+  const avatarUrl = tripInfo.cover_url || tripInfo.cover_image || resolveDestinationImageUri(tripInfo.destination || 'Goa');
+
+  // 1. Supabase Production Path (never silently fall back to local fake group)
+  if (isSupabaseConfigured) {
+    if (!isValidUUID(tripId)) {
+      return { success: false, error: 'Invalid trip identifier.', unavailable: true };
+    }
+
+    try {
+      // Check if group already exists for this trip (enforce 1 group chat per trip)
+      const { data: existingGroup, error: findErr } = await supabase
+        .from('chat_groups')
+        .select('*')
+        .eq('trip_id', tripId)
+        .eq('is_direct', false)
+        .order('created_at', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+
+      if (findErr) {
+        return { success: false, error: findErr.message || 'Could not look up trip group chat.' };
+      }
+
+      // Resolve authenticated creator ID
+      let effectiveCreator = (creatorId && isValidUUID(creatorId)) ? creatorId : null;
+      if (!effectiveCreator) {
+        const authUser = await supabase.auth.getUser();
+        if (authUser?.data?.user?.id && isValidUUID(authUser.data.user.id)) {
+          effectiveCreator = authUser.data.user.id;
+        }
+      }
+
+      if (existingGroup && isValidUUID(existingGroup.id)) {
+        // Ensure host/creator is a participant without duplicating
+        const hostIdToEnsure = existingGroup.creator_id || effectiveCreator;
+        if (hostIdToEnsure && isValidUUID(hostIdToEnsure)) {
+          const { data: existingMem } = await supabase
+            .from('chat_group_members')
+            .select('id')
+            .eq('group_id', existingGroup.id)
+            .eq('user_id', hostIdToEnsure)
+            .maybeSingle();
+
+          if (!existingMem) {
+            await supabase.from('chat_group_members').insert([
+              {
+                group_id: existingGroup.id,
+                user_id: hostIdToEnsure,
+                role: 'admin',
+              },
+            ]);
+          }
+        }
+        return { success: true, ...existingGroup };
+      }
+
+      if (!effectiveCreator || !isValidUUID(effectiveCreator)) {
+        return { success: false, error: 'Authenticated host user required to create trip group chat.' };
+      }
+
+      const { data: createdGroup, error: createErr } = await supabase
+        .from('chat_groups')
+        .insert([
+          {
+            name: groupName,
+            description: groupDesc,
+            creator_id: effectiveCreator,
+            trip_id: tripId,
+            is_direct: false,
+            avatar_url: avatarUrl,
+          },
+        ])
+        .select()
+        .single();
+
+      if (createErr || !createdGroup) {
+        // Concurrent creation race: if unique index (23505) fired, fetch the winning group
+        if (createErr?.code === '23505') {
+          const { data: winner } = await supabase
+            .from('chat_groups')
+            .select('*')
+            .eq('trip_id', tripId)
+            .eq('is_direct', false)
+            .order('created_at', { ascending: true })
+            .limit(1)
+            .maybeSingle();
+          if (winner && isValidUUID(winner.id)) {
+            return { success: true, ...winner };
+          }
+        }
+        return {
+          success: false,
+          error: createErr?.message || 'Could not create trip group chat.',
+        };
+      }
+
+      // Add creator as admin
+      const { error: memberErr } = await supabase.from('chat_group_members').insert([
+        {
+          group_id: createdGroup.id,
+          user_id: effectiveCreator,
+          role: 'admin',
+        },
+      ]);
+
+      if (memberErr && memberErr.code !== '23505') {
+        return {
+          success: false,
+          error: memberErr.message || 'Group chat created, but failed to add host as participant.',
+        };
+      }
+
+      // Add system welcome message
+      await supabase.from('chat_messages').insert([
+        {
+          group_id: createdGroup.id,
+          sender_id: effectiveCreator,
+          content: `🎒 Welcome to "${groupName}"! Let's plan our journey together.`,
+          message_type: 'system',
+        },
+      ]);
+
+      return { success: true, ...createdGroup };
+    } catch (err) {
+      console.warn('Error resolving trip chat in Supabase:', err);
+      return { success: false, error: err?.message || 'Network error creating trip group chat.' };
+    }
+  }
+
+  // 2. Local Dual-Mode Storage Fallback
+  const groups = await getStoredGroups();
+  const existing = groups.find((g) => g.trip_id === tripId);
+  if (existing) {
+    return { success: true, ...existing };
+  }
+
+  const newGroup = {
+    id: `group-trip-${tripId}`,
+    name: groupName,
+    description: groupDesc,
+    avatar_url: avatarUrl,
+    creator_id: creatorId,
+    hangout_id: null,
+    trip_id: tripId,
+    is_direct: false,
+    destination: tripInfo.destination || 'Trip',
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    members: [
+      {
+        user_id: creatorId,
+        name: tripInfo.creator_name || tripInfo.host?.name || 'Host',
+        role: 'admin',
+        avatar_url: tripInfo.creator_avatar || tripInfo.host?.avatar || null,
+        online: true,
+      },
+    ],
+  };
+
+  groups.unshift(newGroup);
+  await AsyncStorage.setItem(CHAT_GROUPS_KEY, JSON.stringify(groups));
+
+  // Seed system message locally
+  const msgMap = await getStoredMessagesMap();
+  msgMap[newGroup.id] = [
+    {
+      id: `msg-trip-init-${Date.now()}`,
+      group_id: newGroup.id,
+      sender_id: creatorId,
+      sender_name: 'MaybeWe Concierge',
+      content: `🎒 Welcome to "${groupName}"! Let's plan our journey together.`,
+      message_type: 'system',
+      created_at: new Date().toISOString(),
+    },
+  ];
+  await AsyncStorage.setItem(CHAT_MESSAGES_KEY, JSON.stringify(msgMap));
+
+  return { success: true, ...newGroup };
+}
+
+/**
+ * Automatically add an accepted user to a trip group chat.
+ */
+export async function addUserToTripChat(tripId, userId, userInfo = {}) {
+  if (!tripId || !userId) return { success: false, error: 'Trip identifier and user ID required.' };
+
+  const memberName = userInfo.name || userInfo.full_name || 'A new traveler';
+
+  // 1. Supabase Production Path
+  if (isSupabaseConfigured) {
+    if (!isValidUUID(tripId) || !isValidUUID(userId)) {
+      return { success: false, error: 'Invalid trip or user identifier.' };
+    }
+
+    try {
+      let { data: group, error: groupErr } = await supabase
+        .from('chat_groups')
+        .select('id, name')
+        .eq('trip_id', tripId)
+        .eq('is_direct', false)
+        .order('created_at', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+
+      if (groupErr) {
+        return { success: false, error: groupErr.message || 'Could not fetch trip group chat.' };
+      }
+
+      // If group chat was not created yet (e.g. legacy trip), create it now with host as creator
+      if (!group && userInfo.host_id && isValidUUID(userInfo.host_id)) {
+        const created = await getOrCreateTripChat(tripId, userInfo.host_id, {
+          title: userInfo.trip_title,
+          destination: userInfo.destination,
+        });
+        if (created?.success && created.id) {
+          group = { id: created.id, name: created.name };
+        }
+      }
+
+      if (!group) {
+        return { success: false, error: 'Trip group chat not found.' };
+      }
+
+      // Check existing membership to avoid duplicate rows
+      const { data: existingMember, error: checkErr } = await supabase
+        .from('chat_group_members')
+        .select('id')
+        .eq('group_id', group.id)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (checkErr) {
+        return { success: false, error: checkErr.message || 'Could not verify group chat membership.' };
+      }
+
+      if (!existingMember) {
+        const { error: insertMemErr } = await supabase
+          .from('chat_group_members')
+          .insert([
+            {
+              group_id: group.id,
+              user_id: userId,
+              role: 'member',
+            },
+          ]);
+
+        if (insertMemErr && insertMemErr.code !== '23505') {
+          return {
+            success: false,
+            error: insertMemErr.message || 'Could not add traveler to trip group chat.',
+          };
+        }
+
+        // Post system notification message in chat
+        await supabase.from('chat_messages').insert([
+          {
+            group_id: group.id,
+            sender_id: userId,
+            content: `👋 ${memberName} joined the trip group!`,
+            message_type: 'system',
+          },
+        ]);
+      }
+
+      return { success: true, groupId: group.id };
+    } catch (err) {
+      console.warn('Error adding user to trip chat in Supabase:', err);
+      return { success: false, error: err?.message || 'Network error adding traveler to group chat.' };
+    }
+  }
+
+  // 2. Local Storage Fallback
+  const groups = await getStoredGroups();
+  const groupIndex = groups.findIndex((g) => g.trip_id === tripId);
+  if (groupIndex >= 0) {
+    const grp = groups[groupIndex];
+    if (!grp.members) grp.members = [];
+    const exists = grp.members.some((m) => m.user_id === userId);
+    if (!exists) {
+      grp.members.push({
+        user_id: userId,
+        name: memberName,
+        role: 'member',
+        avatar_url: userInfo.avatar_url || null,
+        online: false,
+      });
+      grp.updated_at = new Date().toISOString();
+      groups[groupIndex] = grp;
+      await AsyncStorage.setItem(CHAT_GROUPS_KEY, JSON.stringify(groups));
+
+      // Post system message locally
+      const msgMap = await getStoredMessagesMap();
+      if (!msgMap[grp.id]) msgMap[grp.id] = [];
+      msgMap[grp.id].push({
+        id: `msg-join-${Date.now()}`,
+        group_id: grp.id,
+        sender_id: userId,
+        sender_name: 'MaybeWe Concierge',
+        content: `👋 ${memberName} joined the trip group!`,
+        message_type: 'system',
+        created_at: new Date().toISOString(),
+      });
+      await AsyncStorage.setItem(CHAT_MESSAGES_KEY, JSON.stringify(msgMap));
+    }
+    return { success: true, groupId: grp.id };
+  }
+
+  return { success: false, error: 'Trip chat group not found.' };
+}
+
+/**
+ * Retrieve the chat group linked to a trip.
+ */
+export async function getTripChatGroup(tripId) {
+  if (!tripId) return null;
+
+  if (isSupabaseConfigured && isValidUUID(tripId)) {
+    try {
+      const { data } = await supabase
+        .from('chat_groups')
+        .select('*')
+        .eq('trip_id', tripId)
+        .maybeSingle();
+      if (data) return data;
+    } catch {}
+  }
+
+  const groups = await getStoredGroups();
+  return groups.find((g) => g.trip_id === tripId) || null;
+}
+
+/**
  * 4. Fetch messages for a conversation
  * Enriches with reactions, reply excerpts, and travel objects
  */
@@ -599,14 +1046,18 @@ export async function fetchGroupMessages(groupId, { limit = 50, before = null } 
           ...m,
           sender_name: m.sender?.name || 'Traveler',
           sender_avatar: m.sender?.avatar_url,
+          attachment_url: m.attachment_url || m.media_url || null,
+          media_url: m.media_url || m.attachment_url || null,
         }));
       }
+      return [];
     } catch (err) {
       console.warn('Supabase fetchGroupMessages fallback to local:', err);
+      return [];
     }
   }
 
-  // Local / Demo mode
+  // Local / Demo mode fallback — strictly when Supabase is NOT configured
   const messagesMap = await getStoredMessagesMap();
   const reactions = await getStoredReactions();
 
@@ -1058,20 +1509,41 @@ export async function toggleMessageReaction(messageId, userId, reaction) {
 
 /**
  * 8. Mark a conversation as read
- * Resets unread counter by updating user watermark
+ * Resets unread counter by updating user watermark locally and remotely
  */
 export async function markConversationRead(groupId, userId = 'user-demo-priya') {
+  if (!groupId) return { success: false };
+  const nowIso = new Date().toISOString();
+
+  // 1. Instantly persist local read cursor for zero-lag UI update
   const reads = await getStoredReads();
-  reads[`${groupId}_${userId}`] = new Date().toISOString();
+  reads[`${groupId}_${userId}`] = nowIso;
   await saveStoredReads(reads);
 
+  // 2. Persist to Supabase if configured and user is authenticated
   if (isSupabaseConfigured && userId) {
     try {
-      await supabase.rpc('mark_chat_group_read', { p_group_id: groupId });
-    } catch (err) {}
+      // Primary: Direct row update to chat_group_members table
+      const { error: updateErr } = await supabase
+        .from('chat_group_members')
+        .update({ last_read_at: nowIso })
+        .eq('group_id', groupId)
+        .eq('user_id', userId);
+
+      if (updateErr) {
+        console.warn('Direct chat_group_members last_read_at update note:', updateErr.message);
+      }
+
+      // Secondary: Call RPC if server function exists
+      try {
+        await supabase.rpc('mark_chat_group_read', { p_group_id: groupId });
+      } catch (rpcErr) {}
+    } catch (err) {
+      console.warn('Error marking conversation read in Supabase:', err);
+    }
   }
 
-  return { success: true, read_at: reads[`${groupId}_${userId}`] };
+  return { success: true, read_at: nowIso };
 }
 
 /**
@@ -1103,13 +1575,50 @@ export async function searchConversations(userId, queryText = '') {
   });
 }
 
+// Global registry for active group subscriptions to prevent duplicate channels and callback-after-subscribe errors
+const activeGroupSubscriptions = new Map();
+
 /**
  * 10. Realtime Subscription Lifecycle
- * Safely manages Supabase Realtime channel subscription with unmount cleanup
+ * Safely manages Supabase Realtime channel subscription with unmount cleanup.
+ * Guarantees all postgres_changes listeners are attached BEFORE calling .subscribe().
  */
 export function subscribeToChatGroup(groupId, { onNewMessage, onReaction, onRead, onMemberChange } = {}) {
-  if (isSupabaseConfigured && groupId && isValidUUID(groupId)) {
-    const channelName = `group_chat_${groupId}`;
+  if (!groupId) return () => {};
+
+  if (isSupabaseConfigured && isValidUUID(groupId)) {
+    const listenerCallbacks = { onNewMessage, onReaction, onRead, onMemberChange };
+
+    // 1. If an active subscription already exists for this groupId, register listener and reuse channel
+    let subEntry = activeGroupSubscriptions.get(groupId);
+    if (subEntry) {
+      subEntry.listeners.add(listenerCallbacks);
+      return () => {
+        subEntry.listeners.delete(listenerCallbacks);
+        if (subEntry.listeners.size === 0) {
+          activeGroupSubscriptions.delete(groupId);
+          try {
+            supabase.removeChannel(subEntry.channel);
+          } catch (err) {}
+        }
+      };
+    }
+
+    // 2. Safely clean up any stale/lingering channels for this groupId in Supabase client cache
+    try {
+      const existingChannels = supabase.getChannels().filter(
+        (c) => c.topic === `realtime:group_chat_${groupId}` || c.topic.startsWith(`realtime:group_chat_${groupId}_`)
+      );
+      for (const ch of existingChannels) {
+        supabase.removeChannel(ch);
+      }
+    } catch (e) {}
+
+    // 3. Create fresh subscription entry
+    const listeners = new Set();
+    listeners.add(listenerCallbacks);
+
+    const channelName = `group_chat_${groupId}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const channel = supabase
       .channel(channelName)
       .on(
@@ -1121,8 +1630,12 @@ export function subscribeToChatGroup(groupId, { onNewMessage, onReaction, onRead
           filter: `group_id=eq.${groupId}`,
         },
         (payload) => {
-          if (payload.new && onNewMessage) {
-            onNewMessage(payload.new);
+          if (payload?.new) {
+            listeners.forEach((l) => {
+              try {
+                l.onNewMessage?.(payload.new);
+              } catch (err) {}
+            });
           }
         }
       )
@@ -1134,9 +1647,11 @@ export function subscribeToChatGroup(groupId, { onNewMessage, onReaction, onRead
           table: 'chat_message_reactions',
         },
         (payload) => {
-          if (onReaction) {
-            onReaction(payload);
-          }
+          listeners.forEach((l) => {
+            try {
+              l.onReaction?.(payload);
+            } catch (err) {}
+          });
         }
       )
       .on(
@@ -1148,17 +1663,32 @@ export function subscribeToChatGroup(groupId, { onNewMessage, onReaction, onRead
           filter: `group_id=eq.${groupId}`,
         },
         (payload) => {
-          if (onMemberChange) {
-            onMemberChange(payload.new);
+          if (payload?.new) {
+            listeners.forEach((l) => {
+              try {
+                l.onMemberChange?.(payload.new);
+              } catch (err) {}
+            });
           }
         }
       )
-      .subscribe();
+      .subscribe((status, err) => {
+        if (err) {
+          console.warn(`Supabase Realtime subscription error for group ${groupId}:`, err);
+        }
+      });
+
+    subEntry = { channel, listeners };
+    activeGroupSubscriptions.set(groupId, subEntry);
 
     return () => {
-      try {
-        supabase.removeChannel(channel);
-      } catch (err) {}
+      listeners.delete(listenerCallbacks);
+      if (listeners.size === 0) {
+        activeGroupSubscriptions.delete(groupId);
+        try {
+          supabase.removeChannel(channel);
+        } catch (err) {}
+      }
     };
   }
 

@@ -172,26 +172,31 @@ export default function HangoutDetailModal({
   if (!activeHangout) return null;
 
   const isOrganizer =
-    activeHangout.creator_id === (currentUser?.id || 'current-user') ||
-    activeHangout.members?.some(
-      (m) => m.id === (currentUser?.id || 'current-user') && m.role === 'organizer'
-    );
+    Boolean(effectiveUserId) &&
+    (activeHangout.creator_id === effectiveUserId ||
+      activeHangout.members?.some(
+        (m) => m.id === effectiveUserId && m.role === 'organizer'
+      ));
 
   const isScheduled = activeHangout.status === 'scheduled';
   const finalizedPlan = activeHangout.finalized_plan;
 
   const handleVote = async (suggestionId, voteVal) => {
+    if (!effectiveUserId) {
+      Alert.alert('Sign In Required', 'Please sign in to vote on places.');
+      return;
+    }
     setVotingId(suggestionId);
     try {
       const res = await castHangoutVote(
         activeHangout.id,
         suggestionId,
-        currentUser?.id || 'current-user',
+        effectiveUserId,
         voteVal
       );
 
       const updatedVotes = { ...userVotes };
-      const voteKey = `${suggestionId}_${currentUser?.id || 'current-user'}`;
+      const voteKey = `${suggestionId}_${effectiveUserId}`;
       if (res.newVoteValue === 0) {
         delete updatedVotes[voteKey];
       } else {
@@ -223,14 +228,18 @@ export default function HangoutDetailModal({
 
   const handleAddCustomSuggestion = async () => {
     if (!customSuggName.trim()) return;
+    if (!effectiveUserId) {
+      Alert.alert('Sign In Required', 'Please sign in to suggest places.');
+      return;
+    }
 
     try {
       const newSugg = await addHangoutPlaceSuggestion(activeHangout.id, {
         placeId: null,
         customPlaceName: customSuggName.trim(),
         notes: customSuggNotes.trim(),
-        suggestedBy: currentUser?.id || 'current-user',
-        suggestedByName: currentUser?.name || 'Traveler',
+        suggestedBy: effectiveUserId,
+        suggestedByName: effectiveUser?.name || 'Traveler',
       });
 
       const updated = {
@@ -249,6 +258,10 @@ export default function HangoutDetailModal({
   };
 
   const handleFinalizePlan = async () => {
+    if (!effectiveUserId) {
+      Alert.alert('Sign In Required', 'Please sign in to finalize plans.');
+      return;
+    }
     setFinalizing(true);
     try {
       const place = selectedFinalPlaceId ? getPlaceById(selectedFinalPlaceId) : null;
@@ -263,7 +276,7 @@ export default function HangoutDetailModal({
         meetingPoint: meetingPoint || `Main Entrance of ${placeName}`,
         budgetTier: place ? `₹${place.price_inr} per person` : 'Moderate',
         notes: finalNotes || activeHangout.description,
-        finalizedBy: currentUser?.id || 'current-user',
+        finalizedBy: effectiveUserId,
       });
 
       const updated = {
@@ -591,7 +604,7 @@ export default function HangoutDetailModal({
                   {(activeHangout.suggestions || []).map((sugg) => {
                     const place = sugg.place_id ? getPlaceById(sugg.place_id) : null;
                     const placeTitle = place?.name || sugg.custom_place_name || 'Destination Spot';
-                    const userVoteKey = `${sugg.id}_${currentUser?.id || 'current-user'}`;
+                    const userVoteKey = `${sugg.id}_${effectiveUserId || 'me'}`;
                     const hasVotedUp = userVotes[userVoteKey] === 1;
 
                     return (

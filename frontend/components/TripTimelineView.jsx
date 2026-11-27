@@ -31,6 +31,8 @@ import { calculateTripBudget, formatINR } from '../lib/budget';
 import { getDestinationImage } from '../lib/destinationImageResolver';
 import GlassCard from './ui/GlassCard';
 import PrimaryButton from './ui/PrimaryButton';
+import LiveWeatherBadge from './LiveWeatherBadge';
+import CurrencyConverterModal from './CurrencyConverterModal';
 
 export default function TripTimelineView({
   trip,
@@ -48,6 +50,7 @@ export default function TripTimelineView({
   // Packing list state
   const [packingItems, setPackingItems] = useState([]);
   const [newPackingText, setNewPackingText] = useState('');
+  const [currencyModalVisible, setCurrencyModalVisible] = useState(false);
 
   // Trip notes state
   const [tripNotes, setTripNotes] = useState('');
@@ -622,12 +625,36 @@ export default function TripTimelineView({
                 </View>
               ))}
             </View>
+
+            {/* Live Multi-Currency Converter & Bill Splitter (Frankfurter ECB API) */}
+            <TouchableOpacity
+              style={[styles.currencyLauncherBtn, { borderColor: colors.border, backgroundColor: isDark ? 'rgba(16, 185, 129, 0.08)' : '#ECFDF5' }]}
+              onPress={() => setCurrencyModalVisible(true)}
+              activeOpacity={0.85}
+              accessibilityLabel="Open Currency Converter"
+            >
+              <View style={styles.currencyLauncherLeft}>
+                <Ionicons name="calculator-outline" size={20} color="#10B981" />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.currencyLauncherTitle, { color: colors.textPrimary }]}>
+                    Live Currency Converter & Splitter
+                  </Text>
+                  <Text style={[styles.currencyLauncherSub, { color: colors.textSecondary }]}>
+                    Convert INR to USD, EUR, GBP, AUD & split hangout bills
+                  </Text>
+                </View>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color="#10B981" />
+            </TouchableOpacity>
           </View>
         )}
 
         {/* TAB 3: PACKING CHECKLIST */}
         {activeTab === 'packing' && (
           <View style={styles.tabContent}>
+            {/* Live Weather Forecast & Packing Advisor (Open-Meteo API) */}
+            <LiveWeatherBadge placeName={trip?.destination} stateName={trip?.state || ''} />
+
             <View style={styles.checklistHeader}>
               <Text style={[styles.sectionHeading, { color: colors.textPrimary }]}>Expedition Packing Checklist</Text>
               <Text style={[styles.checklistSub, { color: colors.textSecondary }]}>
@@ -707,6 +734,13 @@ export default function TripTimelineView({
           </View>
         )}
       </ScrollView>
+
+      {/* Live Currency Converter & Expense Splitter Modal */}
+      <CurrencyConverterModal
+        visible={currencyModalVisible}
+        onClose={() => setCurrencyModalVisible(false)}
+        initialAmountINR={budgetInfo.totalEstimatedSpend || 5000}
+      />
     </View>
   );
 }
@@ -1248,5 +1282,30 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 22,
     minHeight: 180,
+  },
+  currencyLauncherBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 14,
+    borderRadius: RADII.lg,
+    borderWidth: 1,
+    marginTop: 16,
+  },
+  currencyLauncherLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    flex: 1,
+    marginRight: 8,
+  },
+  currencyLauncherTitle: {
+    fontSize: 13.5,
+    fontFamily: FONTS.bold,
+  },
+  currencyLauncherSub: {
+    fontSize: 11.5,
+    fontFamily: FONTS.regular,
+    marginTop: 2,
   },
 });

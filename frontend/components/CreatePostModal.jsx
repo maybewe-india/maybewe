@@ -1,3 +1,10 @@
+// ============================================================================
+// MAYBEWE LUXURY ADD STORY MODAL (components/CreatePostModal.jsx)
+// Replicates Image 2 (Add Story) from the approved MaybeWe design reference.
+// Pure real data: Choose from Gallery, Take a Photo, Record a Video.
+// Uploads to canonical Supabase travel-photos bucket. Zero fake content.
+// ============================================================================
+
 import React, { useState } from 'react';
 import {
   View,
@@ -12,29 +19,20 @@ import {
   Platform,
   ActivityIndicator,
   Alert,
+  ImageBackground,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from '../lib/themeContext.jsx';
 import { COLORS, RADII, SHADOWS, FONTS } from '../lib/theme.js';
 import { createPost } from '../lib/posts.js';
-import { getAllPlaces } from '../lib/places.js';
+import { createStory } from '../lib/stories.js';
+import { searchNominatimPlaces } from '../lib/locationService.js';
 
-const { width: SCREEN_W } = Dimensions.get('window');
-
-// Luxury Indian travel photography presets
-const PHOTO_PRESETS = [
-  'https://images.unsplash.com/photo-1590050752117-238cb0fb12b1?w=1000&auto=format&fit=crop&q=80', // Hampi
-  'https://images.unsplash.com/photo-1512343879784-a960bf40e7f2?w=1000&auto=format&fit=crop&q=80', // Goa
-  'https://images.unsplash.com/photo-1477587458883-47145ed94245?w=1000&auto=format&fit=crop&q=80', // Jaipur
-  'https://images.unsplash.com/photo-1599661046289-e31897846e41?w=1000&auto=format&fit=crop&q=80', // Udaipur
-  'https://images.unsplash.com/photo-1602216056096-3b40cc0c9944?w=1000&auto=format&fit=crop&q=80', // Kerala
-  'https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=1000&auto=format&fit=crop&q=80', // Kashmir
-];
-
-const DESTINATIONS = ['Goa', 'Jaipur', 'Udaipur', 'Kashmir', 'Kerala', 'Ladakh', 'Hampi', 'Manali', 'Varanasi'];
+const HERO_IMAGE = require('../assets/images/dest_ladakh.jpg');
 
 export default function CreatePostModal({
   visible,
@@ -42,71 +40,150 @@ export default function CreatePostModal({
   onPostCreated,
   onCreated,
   currentUser = null,
+  mode = 'post', // 'post' | 'story'
 }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
 
+  const [selectedMediaUri, setSelectedMediaUri] = useState(null);
+  const [selectedMediaAsset, setSelectedMediaAsset] = useState(null);
   const [caption, setCaption] = useState('');
-  const [destination, setDestination] = useState('Goa');
-  const [selectedPlaceId, setSelectedPlaceId] = useState(null);
-  const [selectedPhotos, setSelectedPhotos] = useState([PHOTO_PRESETS[0]]);
-  const [customPhotoUrl, setCustomPhotoUrl] = useState('');
-  const [showAddUrlInput, setShowAddUrlInput] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const places = getAllPlaces();
-  const filteredPlaces = places.filter(
-    (p) => (p.destination || '').toLowerCase() === destination.toLowerCase()
-  );
+  // Destination Location search state (OpenStreetMap Nominatim)
+  const [selectedLocation, setSelectedLocation] = useState(null);
+  const [destQuery, setDestQuery] = useState('');
+  const [destSuggestions, setDestSuggestions] = useState([]);
+  const [searchingDest, setSearchingDest] = useState(false);
+  const [hasSearched, setHasSearched] = useState(false);
+  const searchTimeoutRef = React.useRef(null);
 
-  const togglePresetPhoto = (url) => {
-    if (selectedPhotos.includes(url)) {
-      if (selectedPhotos.length > 1) {
-        setSelectedPhotos(selectedPhotos.filter((u) => u !== url));
+  const handleDestSearchChange = (text) => {
+    setDestQuery(text);
+    if (searchTimeoutRef.current) {
+      clearTimeout(searchTimeoutRef.current);
+    }
+    if (!text || text.trim().length < 2) {
+      setDestSuggestions([]);
+      setSearchingDest(false);
+      setHasSearched(false);
+      return;
+    }
+
+    setSearchingDest(true);
+    searchTimeoutRef.current = setTimeout(async () => {
+      try {
+        const results = await searchNominatimPlaces(text);
+        setDestSuggestions(results || []);
+        setHasSearched(true);
+      } catch (err) {
+        setDestSuggestions([]);
+      } finally {
+        setSearchingDest(false);
       }
-    } else {
-      setSelectedPhotos([...selectedPhotos, url]);
-    }
+    }, 350);
   };
 
-  const handleAddCustomPhoto = () => {
-    if (customPhotoUrl && customPhotoUrl.startsWith('http')) {
-      setSelectedPhotos([...selectedPhotos, customPhotoUrl.trim()]);
-      setCustomPhotoUrl('');
-      setShowAddUrlInput(false);
-    }
+  const handleSelectLocation = (loc) => {
+    setSelectedLocation(loc);
+    setDestQuery('');
+    setDestSuggestions([]);
+    setHasSearched(false);
   };
 
-  const handlePickDevicePhoto = async () => {
+  const handleClearLocation = () => {
+    setSelectedLocation(null);
+    setDestQuery('');
+    setDestSuggestions([]);
+    setHasSearched(false);
+  };
+
+  const handlePickFromGallery = async () => {
     try {
       const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (status !== 'granted') {
-        setErrorMsg('Gallery access permission is required to choose a travel photo.');
+        Alert.alert('Permission Required', 'Gallery access is needed to select story photos or videos.');
         return;
       }
       const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images', 'videos'],
+        allowsEditing: true,
+        quality: 0.85,
+      });
+      if (!result.canceled && result.assets && result.assets.length > 0) {
+        const asset = result.assets[0];
+        setSelectedMediaUri(asset.uri);
+        setSelectedMediaAsset(asset);
+        setErrorMsg('');
+      }
+    } catch (err) {
+      console.warn('Gallery pick error:', err);
+      Alert.alert('Error', 'Unable to pick media from gallery.');
+    }
+  };
+
+  const handleTakePhoto = async () => {
+    try {
+      const { status } = await ImagePicker.requestCameraPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission Required', 'Camera access is needed to take a story photo.');
+        return;
+      }
+      const result = await ImagePicker.launchCameraAsync({
         mediaTypes: ['images'],
         allowsEditing: true,
         quality: 0.85,
       });
       if (!result.canceled && result.assets && result.assets.length > 0) {
-        setSelectedPhotos((prev) => [result.assets[0].uri, ...prev]);
+        const asset = result.assets[0];
+        setSelectedMediaUri(asset.uri);
+        setSelectedMediaAsset(asset);
+        setErrorMsg('');
       }
     } catch (err) {
-      console.warn('Image picker error:', err);
-      setErrorMsg('Unable to pick photo from device.');
+      console.warn('Camera photo error:', err);
+      Alert.alert('Error', 'Unable to capture photo.');
     }
   };
 
+  const handleRecordVideo = async () => {
+    try {
+      const { status } = await ImagePicker.requestCameraPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission Required', 'Camera access is needed to record a story video.');
+        return;
+      }
+      const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ['videos'],
+        videoMaxDuration: 30,
+        quality: 0.85,
+      });
+      if (!result.canceled && result.assets && result.assets.length > 0) {
+        const asset = result.assets[0];
+        setSelectedMediaUri(asset.uri);
+        setSelectedMediaAsset(asset);
+        setErrorMsg('');
+      }
+    } catch (err) {
+      console.warn('Camera video error:', err);
+      Alert.alert('Error', 'Unable to record video.');
+    }
+  };
+
+  const isStory = mode === 'story';
+
   const handlePublish = async () => {
-    if (!caption.trim()) {
-      setErrorMsg('Please write a caption or travel story.');
+    if (!selectedMediaUri) {
+      setErrorMsg(isStory ? 'Please select a photo or video to share.' : 'Please select a photo to share.');
       return;
     }
-    if (selectedPhotos.length === 0) {
-      setErrorMsg('Please select at least one photo.');
+
+    const authorId = currentUser?.id;
+    if (!authorId || (isSupabaseConfigured && !isValidUUID(authorId))) {
+      setErrorMsg('Please sign in to publish travel posts.');
+      Alert.alert('Sign In Required', 'Please sign in to publish travel posts.');
       return;
     }
 
@@ -114,490 +191,674 @@ export default function CreatePostModal({
     setSubmitting(true);
 
     try {
-      const res = await createPost({
-        userId: currentUser?.id || 'current-user',
-        userName: currentUser?.name || 'Priya Sharma',
-        userAvatar: currentUser?.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80',
-        userLocation: currentUser?.city || destination,
-        content: caption,
-        destination,
-        placeId: selectedPlaceId,
-        mediaUrls: selectedPhotos,
-        visibility: 'public',
-      });
+      let res;
+      const locationName = selectedLocation?.name || null;
+      if (isStory) {
+        res = await createStory({
+          userId: authorId,
+          userName: currentUser?.name || 'Explorer',
+          userAvatar: currentUser?.avatar_url,
+          userLocation: locationName || currentUser?.city || 'India',
+          caption: caption.trim(),
+          destination: locationName || '',
+          mediaUrls: [selectedMediaAsset || selectedMediaUri],
+          visibility: 'public',
+        });
+      } else {
+        res = await createPost({
+          userId: authorId,
+          userName: currentUser?.name || 'Explorer',
+          userAvatar: currentUser?.avatar_url,
+          userLocation: locationName || currentUser?.city || 'India',
+          content: caption.trim() || locationName || 'Travel moment',
+          destination: locationName,
+          latitude: selectedLocation?.latitude || null,
+          longitude: selectedLocation?.longitude || null,
+          address: selectedLocation?.address || null,
+          location_data: selectedLocation || null,
+          mediaUrls: [selectedMediaAsset || selectedMediaUri],
+          visibility: 'public',
+        });
+      }
 
       if (res?.success === false) {
         if (res.isVerificationRequired) {
           Alert.alert(
             'Identity Verification Required',
-            'You must verify your government ID and selfie before publishing travel stories.',
+            isStory
+              ? 'You must verify your government ID and selfie before publishing travel stories.'
+              : 'You must verify your government ID and selfie before publishing travel posts.',
             [
               { text: 'Later', style: 'cancel' },
               { text: 'Verify Now', onPress: () => { onClose(); router.push('/(auth)/verification'); } },
             ]
           );
         } else {
-          setErrorMsg(res.error || 'Could not publish post.');
+          setErrorMsg(res.error || (isStory ? 'Could not publish story.' : 'Could not publish post.'));
         }
         return;
       }
 
-      const newPost = res?.data || res;
-      if (onPostCreated) onPostCreated(newPost);
-      if (onCreated) onCreated(newPost);
-      onClose();
+      const createdItem = res?.data || res;
+      if (onPostCreated) {
+        onPostCreated(createdItem);
+      } else if (onCreated) {
+        onCreated(createdItem);
+      }
+      handleClose();
     } catch (err) {
       if (err.isVerificationRequired || err.code === '42501') {
         Alert.alert(
           'Identity Verification Required',
-          'You must verify your government ID and selfie before publishing travel stories.',
+          isStory
+            ? 'You must verify your government ID and selfie before publishing travel stories.'
+            : 'You must verify your government ID and selfie before publishing travel posts.',
           [
             { text: 'Later', style: 'cancel' },
             { text: 'Verify Now', onPress: () => { onClose(); router.push('/(auth)/verification'); } },
           ]
         );
       } else {
-        setErrorMsg(err.message || 'Could not publish post.');
+        setErrorMsg(err.message || (isStory ? 'Could not publish story.' : 'Could not publish post.'));
       }
     } finally {
       setSubmitting(false);
     }
   };
 
+  const handleClose = () => {
+    setSelectedMediaUri(null);
+    setSelectedMediaAsset(null);
+    setCaption('');
+    setSelectedLocation(null);
+    setDestQuery('');
+    setDestSuggestions([]);
+    setHasSearched(false);
+    setErrorMsg('');
+    onClose();
+  };
+
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.modalOverlay}>
-        <View style={[styles.modalSheet, { backgroundColor: isDark ? '#1D1D1B' : '#FFFDFC', paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16 }]}>
-          {/* Header */}
-          <View style={[styles.headerRow, { borderBottomColor: colors.border }]}>
-            <View>
-              <Text style={styles.eyebrow}>EDITORIAL TRAVEL STORIES</Text>
-              <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>Share a Travel Story</Text>
-            </View>
-            <TouchableOpacity onPress={onClose} style={[styles.closeBtn, { backgroundColor: colors.cardBackground }]}>
-              <Ionicons name="close" size={20} color={colors.textPrimary} />
-            </TouchableOpacity>
-          </View>
-
-          <ScrollView style={styles.scrollBody} showsVerticalScrollIndicator={false}>
-            {errorMsg ? (
-              <View style={styles.errorBox}>
-                <Ionicons name="alert-circle" size={16} color="#9E3A3A" style={{ marginRight: 6 }} />
-                <Text style={styles.errorText}>{errorMsg}</Text>
-              </View>
-            ) : null}
-
-            {/* Photo Selection Preview Carousel */}
-            <View style={styles.sectionBlock}>
-              <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>
-                Selected Travel Photos ({selectedPhotos.length})
-              </Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.selectedPhotosRow}>
-                {selectedPhotos.map((url, index) => (
-                  <View key={url + index} style={styles.selectedPhotoWrapper}>
-                    <Image source={{ uri: url }} style={styles.selectedPhotoThumb} />
-                    <TouchableOpacity
-                      onPress={() => setSelectedPhotos(selectedPhotos.filter((_, i) => i !== index))}
-                      style={styles.removePhotoBadge}
-                    >
-                      <Ionicons name="close" size={12} color="#FAF8F3" />
-                    </TouchableOpacity>
-                  </View>
-                ))}
-              </ScrollView>
-            </View>
-
-            {/* Presets Gallery */}
-            <View style={styles.sectionBlock}>
-              <View style={styles.labelRow}>
-                <Text style={[styles.subLabel, { color: colors.textSecondary }]}>Add Travel Photos</Text>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                  <TouchableOpacity onPress={handlePickDevicePhoto} style={{ flexDirection: 'row', alignItems: 'center' }}>
-                    <Ionicons name="images-outline" size={14} color="#B99A5E" style={{ marginRight: 4 }} />
-                    <Text style={styles.addUrlText}>Pick from Gallery</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity onPress={() => setShowAddUrlInput(!showAddUrlInput)}>
-                    <Text style={styles.addUrlText}>{showAddUrlInput ? 'Cancel' : '+ URL'}</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-
-              {showAddUrlInput && (
-                <View style={styles.addUrlBox}>
-                  <TextInput
-                    style={[styles.urlInput, { color: colors.textPrimary, borderColor: colors.border }]}
-                    placeholder="https://images.unsplash.com/..."
-                    placeholderTextColor={colors.textSecondary}
-                    value={customPhotoUrl}
-                    onChangeText={setCustomPhotoUrl}
-                  />
-                  <TouchableOpacity onPress={handleAddCustomPhoto} style={styles.addUrlBtn}>
-                    <Text style={styles.addUrlBtnText}>Add</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.presetsRow}>
-                {PHOTO_PRESETS.map((url, i) => {
-                  const isChosen = selectedPhotos.includes(url);
-                  return (
-                    <TouchableOpacity
-                      key={url}
-                      onPress={() => togglePresetPhoto(url)}
-                      style={[styles.presetCard, isChosen && styles.presetCardChosen]}
-                    >
-                      <Image source={{ uri: url }} style={styles.presetImage} />
-                      {isChosen && (
-                        <View style={styles.presetChecked}>
-                          <Ionicons name="checkmark" size={14} color="#FAF8F3" />
-                        </View>
-                      )}
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-            </View>
-
-            {/* Caption / Story */}
-            <View style={styles.fieldSection}>
-              <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Travel Story / Caption *</Text>
-              <TextInput
-                style={[styles.captionArea, { backgroundColor: colors.cardBackground, color: colors.textPrimary, borderColor: colors.border }]}
-                placeholder="What made this moment unforgettable? The light, the sound of the wind, the quiet chai stop..."
-                placeholderTextColor={colors.textSecondary}
-                value={caption}
-                onChangeText={(t) => { setCaption(t); setErrorMsg(''); }}
-                multiline
-                numberOfLines={4}
-              />
-            </View>
-
-            {/* Destination Selection */}
-            <View style={styles.fieldSection}>
-              <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Destination</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
-                {DESTINATIONS.map((d) => {
-                  const isSelected = destination === d;
-                  return (
-                    <TouchableOpacity
-                      key={d}
-                      onPress={() => { setDestination(d); setSelectedPlaceId(null); }}
-                      style={[
-                        styles.chip,
-                        { backgroundColor: colors.cardBackground, borderColor: colors.border },
-                        isSelected && styles.chipActive,
-                      ]}
-                    >
-                      <Ionicons name="location" size={12} color={isSelected ? '#FAF8F3' : '#B99A5E'} style={{ marginRight: 4 }} />
-                      <Text style={[styles.chipText, { color: colors.textPrimary }, isSelected && styles.chipTextActive]}>
-                        {d}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-            </View>
-
-            {/* Tag Place from Destination */}
-            {filteredPlaces.length > 0 && (
-              <View style={styles.fieldSection}>
-                <Text style={[styles.fieldLabel, { color: colors.textPrimary }]}>Tag Place (Optional)</Text>
-                <Text style={styles.fieldSub}>Attaches a place card allowing others to View Place & Add to Trip</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
-                  {filteredPlaces.map((p) => {
-                    const isSelected = selectedPlaceId === p.id;
-                    return (
-                      <TouchableOpacity
-                        key={p.id}
-                        onPress={() => setSelectedPlaceId(isSelected ? null : p.id)}
-                        style={[
-                          styles.placeChip,
-                          { backgroundColor: colors.cardBackground, borderColor: colors.border },
-                          isSelected && styles.placeChipActive,
-                        ]}
-                      >
-                        <Text style={[styles.placeChipName, { color: colors.textPrimary }, isSelected && styles.placeChipNameActive]} numberOfLines={1}>
-                          {p.name}
-                        </Text>
-                        <Text style={styles.placeChipCategory}>• {p.category}</Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </ScrollView>
-              </View>
-            )}
-
-            <View style={{ height: 32 }} />
-          </ScrollView>
-
-          {/* Bottom Action */}
-          <View style={[styles.footerBar, { borderTopColor: colors.border }]}>
-            <TouchableOpacity
-              onPress={handlePublish}
-              disabled={submitting}
-              style={[styles.publishBtn, submitting && { opacity: 0.7 }]}
-            >
-              {submitting ? (
-                <ActivityIndicator size="small" color="#FAF8F3" />
-              ) : (
-                <>
-                  <Ionicons name="sparkles" size={17} color="#B99A5E" style={{ marginRight: 8 }} />
-                  <Text style={styles.publishBtnText}>Publish Story</Text>
-                </>
-              )}
-            </TouchableOpacity>
-          </View>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      presentationStyle="pageSheet"
+      onRequestClose={handleClose}
+    >
+      <View style={styles.root}>
+        {/* Upper Scenic Mountain Background */}
+        <View style={[styles.heroContainer, { height: insets.top + 210 }]}>
+          <ImageBackground
+            source={HERO_IMAGE}
+            style={StyleSheet.absoluteFillObject}
+            imageStyle={styles.heroImage}
+            resizeMode="cover"
+          >
+            <LinearGradient
+              colors={[
+                'rgba(238, 246, 255, 0.20)',
+                'rgba(238, 246, 255, 0.55)',
+                'rgba(238, 246, 255, 0.92)',
+                '#F4F8FC',
+              ]}
+              locations={[0, 0.35, 0.75, 1]}
+              style={StyleSheet.absoluteFillObject}
+            />
+          </ImageBackground>
         </View>
+
+        {/* Top Navigation Bar */}
+        <View style={[styles.headerBar, { paddingTop: insets.top + 6 }]}>
+          <TouchableOpacity
+            onPress={handleClose}
+            style={styles.circleBtn}
+            activeOpacity={0.8}
+            accessibilityLabel="Close"
+          >
+            <Ionicons name="arrow-back" size={22} color="#1A2B42" />
+          </TouchableOpacity>
+
+          <Text style={styles.headerTitle}>{isStory ? 'Add Story' : 'Create Post'}</Text>
+
+          <View style={{ width: 40 }} />
+        </View>
+
+        <ScrollView
+          contentContainerStyle={[
+            styles.scrollBody,
+            { paddingBottom: Math.max(insets.bottom, 24) + 60 },
+          ]}
+          showsVerticalScrollIndicator={false}
+        >
+          {/* Main Media Upload Card */}
+          {selectedMediaUri ? (
+            <View style={styles.previewContainer}>
+              <Image source={{ uri: selectedMediaUri }} style={styles.previewImage} resizeMode="cover" />
+              <TouchableOpacity
+                style={styles.removeMediaBtn}
+                onPress={() => setSelectedMediaUri(null)}
+              >
+                <Ionicons name="close-circle" size={26} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <TouchableOpacity
+              style={styles.dropZoneCard}
+              activeOpacity={0.8}
+              onPress={handlePickFromGallery}
+            >
+              <View style={styles.dropZoneIconWrap}>
+                <Ionicons name="image-outline" size={36} color="#0A84FF" />
+              </View>
+              <Text style={styles.dropZoneTitle}>
+                {isStory ? 'Add Photos or Videos' : 'Add Travel Photo'}
+              </Text>
+              <Text style={styles.dropZoneSubtitle}>
+                {isStory ? 'Share a moment from your journey' : 'Share a photo from your adventures'}
+              </Text>
+            </TouchableOpacity>
+          )}
+
+          {/* Action Button 1: Choose from Gallery (Primary Blue Pill) */}
+          <TouchableOpacity
+            style={styles.primaryChooseBtn}
+            activeOpacity={0.85}
+            onPress={handlePickFromGallery}
+          >
+            <Text style={styles.primaryChooseBtnText}>Choose from Gallery</Text>
+          </TouchableOpacity>
+
+          {/* Action Tiles: Take a Photo & Record a Video (for stories) */}
+          <View style={styles.cameraTilesGroup}>
+            <TouchableOpacity
+              style={styles.cameraRow}
+              activeOpacity={0.75}
+              onPress={handleTakePhoto}
+            >
+              <Ionicons name="camera-outline" size={22} color="#0A84FF" style={{ marginRight: 14 }} />
+              <Text style={styles.cameraRowText}>Take a Photo</Text>
+              <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+            </TouchableOpacity>
+
+            {isStory && (
+              <>
+                <View style={styles.cameraDivider} />
+                <TouchableOpacity
+                  style={styles.cameraRow}
+                  activeOpacity={0.75}
+                  onPress={handleRecordVideo}
+                >
+                  <Ionicons name="videocam-outline" size={22} color="#0A84FF" style={{ marginRight: 14 }} />
+                  <Text style={styles.cameraRowText}>Record a Video</Text>
+                  <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+                </TouchableOpacity>
+              </>
+            )}
+          </View>
+
+          {/* Optional Caption and Location when media is chosen */}
+          {selectedMediaUri ? (
+            <View style={styles.storyDetailsSection}>
+              <Text style={styles.inputLabel}>DESTINATION LOCATION (OPTIONAL)</Text>
+
+              {/* If a real location has been selected: show verified place chip */}
+              {selectedLocation ? (
+                <View style={styles.selectedLocCard}>
+                  <View style={styles.selectedLocIconCircle}>
+                    <Ionicons name="location" size={18} color="#0A84FF" />
+                  </View>
+                  <View style={styles.selectedLocTextCol}>
+                    <Text style={styles.selectedLocName} numberOfLines={1}>
+                      {selectedLocation.name}
+                    </Text>
+                    <Text style={styles.selectedLocAddress} numberOfLines={1}>
+                      {selectedLocation.address}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    style={styles.clearLocBtn}
+                    onPress={handleClearLocation}
+                    accessibilityLabel="Clear destination"
+                  >
+                    <Ionicons name="close-circle" size={20} color="#94A3B8" />
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                /* Search input with live OpenStreetMap Nominatim search */
+                <View style={styles.destSearchWrapper}>
+                  <View style={styles.destSearchInputRow}>
+                    <Ionicons name="search-outline" size={18} color="#0A84FF" style={{ marginRight: 8 }} />
+                    <TextInput
+                      value={destQuery}
+                      onChangeText={handleDestSearchChange}
+                      placeholder="Search real place (e.g. Cubbon Park)..."
+                      placeholderTextColor="#8C9CAE"
+                      style={styles.destSearchInput}
+                    />
+                    {searchingDest && (
+                      <ActivityIndicator size="small" color="#0A84FF" style={{ marginLeft: 6 }} />
+                    )}
+                    {destQuery.length > 0 && !searchingDest && (
+                      <TouchableOpacity onPress={() => handleDestSearchChange('')}>
+                        <Ionicons name="close" size={18} color="#94A3B8" />
+                      </TouchableOpacity>
+                    )}
+                  </View>
+
+                  {/* Suggestions Dropdown */}
+                  {destSuggestions.length > 0 && (
+                    <View style={styles.suggestionsContainer}>
+                      {destSuggestions.map((item) => (
+                        <TouchableOpacity
+                          key={item.id}
+                          style={styles.suggestionRow}
+                          activeOpacity={0.75}
+                          onPress={() => handleSelectLocation(item)}
+                        >
+                          <Ionicons name="location-outline" size={16} color="#0A84FF" style={{ marginRight: 10, marginTop: 2 }} />
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.suggestionName} numberOfLines={1}>
+                              {item.name}
+                            </Text>
+                            <Text style={styles.suggestionAddress} numberOfLines={1}>
+                              {item.address}
+                            </Text>
+                          </View>
+                        </TouchableOpacity>
+                      ))}
+                      <View style={styles.osmAttributionBar}>
+                        <Text style={styles.osmAttributionText}>
+                          Search results powered by © OpenStreetMap contributors
+                        </Text>
+                      </View>
+                    </View>
+                  )}
+
+                  {/* Empty search notice */}
+                  {destQuery.trim().length >= 2 && !searchingDest && destSuggestions.length === 0 && hasSearched && (
+                    <View style={styles.emptyDestNotice}>
+                      <Text style={styles.emptyDestNoticeText}>
+                        No verified places found. Search city, town, or landmark.
+                      </Text>
+                    </View>
+                  )}
+                </View>
+              )}
+
+              <Text style={[styles.inputLabel, { marginTop: 14 }]}>
+                {isStory ? 'STORY CAPTION (OPTIONAL)' : 'CAPTION'}
+              </Text>
+              <TextInput
+                value={caption}
+                onChangeText={setCaption}
+                placeholder={isStory ? 'Write a thought about this moment...' : 'Write a caption for your post...'}
+                placeholderTextColor="#8C9CAE"
+                style={[styles.textInput, { height: 80, textAlignVertical: 'top' }]}
+                multiline
+              />
+
+              {errorMsg ? (
+                <Text style={styles.errorText}>{errorMsg}</Text>
+              ) : null}
+
+              <TouchableOpacity
+                style={[styles.publishBtn, submitting && { opacity: 0.6 }]}
+                activeOpacity={0.85}
+                onPress={handlePublish}
+                disabled={submitting}
+              >
+                {submitting ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.publishBtnText}>
+                    {isStory ? 'Publish Story' : 'Publish Post'}
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          ) : (
+            /* Expiry / Info Note */
+            <View style={styles.infoNoteRow}>
+              <Ionicons
+                name={isStory ? 'time-outline' : 'globe-outline'}
+                size={16}
+                color="#7A8B9E"
+                style={{ marginRight: 6 }}
+              />
+              <Text style={styles.infoNoteText}>
+                {isStory
+                  ? 'Stories are visible for 24 hours'
+                  : 'Posts are shared permanently on your profile'}
+              </Text>
+            </View>
+          )}
+        </ScrollView>
       </View>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  modalOverlay: {
+  root: {
     flex: 1,
-    backgroundColor: 'rgba(23, 23, 22, 0.65)',
-    justifyContent: 'flex-end',
+    backgroundColor: '#F4F8FC',
+    maxWidth: 480,
+    width: '100%',
+    alignSelf: 'center',
   },
-  modalSheet: {
-    maxHeight: '94%',
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    overflow: 'hidden',
+  heroContainer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 0,
   },
-  headerRow: {
+  heroImage: {
+    opacity: 0.9,
+    width: '100%',
+    height: '100%',
+  },
+  headerBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    paddingBottom: 16,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 16,
+    paddingBottom: 8,
+    zIndex: 2,
   },
-  eyebrow: {
-    fontFamily: FONTS.medium,
-    fontSize: 10,
-    letterSpacing: 1.5,
-    color: '#B99A5E',
-    marginBottom: 4,
-  },
-  headerTitle: {
-    fontFamily: FONTS.bold,
-    fontSize: 20,
-  },
-  closeBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+  circleBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.6)',
+    ...Platform.select({
+      web: { boxShadow: '0 2px 8px rgba(0, 0, 0, 0.06)' },
+      ios: { shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.08, shadowRadius: 4 },
+      android: { elevation: 2 },
+    }),
+  },
+  headerTitle: {
+    fontFamily: FONTS.extraBold,
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#1A2B42',
+    letterSpacing: -0.3,
   },
   scrollBody: {
     paddingHorizontal: 20,
     paddingTop: 16,
   },
-  errorBox: {
-    flexDirection: 'row',
+  dropZoneCard: {
+    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+    borderRadius: 20,
+    paddingVertical: 32,
     alignItems: 'center',
-    backgroundColor: 'rgba(158, 58, 58, 0.1)',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 10,
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: 'rgba(10, 132, 255, 0.25)',
+    borderStyle: 'dashed',
     marginBottom: 16,
+    ...Platform.select({
+      web: { boxShadow: '0 4px 16px rgba(10, 132, 255, 0.04)' },
+      ios: { shadowColor: '#0A84FF', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.06, shadowRadius: 6 },
+      android: { elevation: 2 },
+    }),
   },
-  errorText: {
-    fontFamily: FONTS.medium,
-    fontSize: 13,
-    color: '#9E3A3A',
-  },
-  sectionBlock: {
-    marginBottom: 20,
-  },
-  fieldSection: {
-    marginBottom: 20,
-  },
-  fieldLabel: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 13,
-    marginBottom: 8,
-  },
-  fieldSub: {
-    fontFamily: FONTS.regular,
-    fontSize: 12,
-    color: '#8C8983',
-    marginBottom: 8,
-  },
-  selectedPhotosRow: {
-    gap: 12,
-    paddingVertical: 4,
-  },
-  selectedPhotoWrapper: {
-    position: 'relative',
-  },
-  selectedPhotoThumb: {
-    width: 100,
-    height: 120,
-    borderRadius: 14,
-  },
-  removePhotoBadge: {
-    position: 'absolute',
-    top: 6,
-    right: 6,
-    backgroundColor: 'rgba(23, 23, 22, 0.75)',
-    width: 22,
-    height: 22,
-    borderRadius: 11,
+  dropZoneIconWrap: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: '#EBF4FF',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  labelRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  subLabel: {
-    fontFamily: FONTS.medium,
-    fontSize: 12,
-  },
-  addUrlText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 12,
-    color: '#B99A5E',
-  },
-  addUrlBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
     marginBottom: 10,
-    gap: 8,
   },
-  urlInput: {
-    flex: 1,
-    height: 40,
-    borderRadius: 10,
-    borderWidth: 1,
-    paddingHorizontal: 10,
-    fontFamily: FONTS.regular,
-    fontSize: 12,
+  dropZoneTitle: {
+    fontFamily: FONTS.extraBold,
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#1A2B42',
   },
-  addUrlBtn: {
-    backgroundColor: '#171716',
-    height: 40,
-    paddingHorizontal: 16,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
+  dropZoneSubtitle: {
+    fontFamily: FONTS.medium,
+    fontSize: 13,
+    color: '#7A8B9E',
+    marginTop: 4,
   },
-  addUrlBtnText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 12,
-    color: '#FAF8F3',
-  },
-  presetsRow: {
-    gap: 10,
-  },
-  presetCard: {
-    width: 64,
-    height: 64,
-    borderRadius: 12,
+  previewContainer: {
+    width: '100%',
+    height: 260,
+    borderRadius: 24,
     overflow: 'hidden',
     position: 'relative',
+    marginBottom: 20,
+    backgroundColor: '#E2E8F0',
   },
-  presetCardChosen: {
-    borderWidth: 2,
-    borderColor: '#B99A5E',
-  },
-  presetImage: {
+  previewImage: {
     width: '100%',
     height: '100%',
   },
-  presetChecked: {
+  removeMediaBtn: {
     position: 'absolute',
-    bottom: 4,
-    right: 4,
-    backgroundColor: '#171716',
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  captionArea: {
-    minHeight: 90,
-    borderRadius: 14,
-    borderWidth: 1,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontFamily: FONTS.regular,
-    fontSize: 14,
-    lineHeight: 20,
-    textAlignVertical: 'top',
-  },
-  chipsRow: {
-    gap: 8,
-    paddingVertical: 4,
-  },
-  chip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 18,
-    borderWidth: 1,
-  },
-  chipActive: {
-    backgroundColor: '#171716',
-    borderColor: '#B99A5E',
-  },
-  chipText: {
-    fontFamily: FONTS.medium,
-    fontSize: 12,
-  },
-  chipTextActive: {
-    color: '#FAF8F3',
-    fontFamily: FONTS.semiBold,
-  },
-  placeChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 14,
-    borderWidth: 1,
-    maxWidth: 200,
-  },
-  placeChipActive: {
-    backgroundColor: '#171716',
-    borderColor: '#B99A5E',
-  },
-  placeChipName: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 12,
-  },
-  placeChipNameActive: {
-    color: '#FAF8F3',
-  },
-  placeChipCategory: {
-    fontFamily: FONTS.regular,
-    fontSize: 10,
-    color: '#8C8983',
-    marginLeft: 4,
-  },
-  footerBar: {
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  publishBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#171716',
-    height: 52,
+    top: 12,
+    right: 12,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
     borderRadius: 16,
   },
-  publishBtnText: {
+  primaryChooseBtn: {
+    backgroundColor: '#0A84FF',
+    paddingVertical: 15,
+    borderRadius: RADII.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+    ...Platform.select({
+      web: { boxShadow: '0 4px 14px rgba(10, 132, 255, 0.28)' },
+      ios: { shadowColor: '#0A84FF', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.25, shadowRadius: 6 },
+      android: { elevation: 3 },
+    }),
+  },
+  primaryChooseBtnText: {
+    fontFamily: FONTS.bold,
+    fontSize: 15,
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  cameraTilesGroup: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    paddingHorizontal: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(10, 132, 255, 0.08)',
+    marginBottom: 24,
+    ...Platform.select({
+      web: { boxShadow: '0 2px 10px rgba(0, 0, 0, 0.04)' },
+      ios: { shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.05, shadowRadius: 4 },
+      android: { elevation: 2 },
+    }),
+  },
+  cameraRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 16,
+  },
+  cameraRowText: {
+    flex: 1,
     fontFamily: FONTS.semiBold,
     fontSize: 15,
-    color: '#FAF8F3',
+    color: '#1A2B42',
+  },
+  cameraDivider: {
+    height: 1,
+    backgroundColor: '#F1F5F9',
+  },
+  storyDetailsSection: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginBottom: 20,
+  },
+  inputLabel: {
+    fontFamily: FONTS.bold,
+    fontSize: 12,
+    color: '#5A6E85',
+    letterSpacing: 0.5,
+    marginBottom: 6,
+  },
+  textInput: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    fontFamily: FONTS.medium,
+    fontSize: 14,
+    color: '#1A2B42',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  /* Selected Location Card */
+  selectedLocCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#EEF6FF',
+    borderRadius: 14,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    marginBottom: 4,
+  },
+  selectedLocIconCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#DBEAFE',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
+  },
+  selectedLocTextCol: {
+    flex: 1,
+  },
+  selectedLocName: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#0A84FF',
+  },
+  selectedLocAddress: {
+    fontSize: 11.5,
+    color: '#64748B',
+    marginTop: 1,
+  },
+  clearLocBtn: {
+    padding: 4,
+    marginLeft: 6,
+  },
+  /* Search Location Input & Suggestions */
+  destSearchWrapper: {
+    marginBottom: 4,
+  },
+  destSearchInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  destSearchInput: {
+    flex: 1,
+    fontSize: 13.5,
+    fontFamily: FONTS.medium,
+    color: '#1A2B42',
+    paddingVertical: 0,
+  },
+  suggestionsContainer: {
+    marginTop: 6,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    overflow: 'hidden',
+    ...Platform.select({
+      web: { boxShadow: '0 4px 12px rgba(0, 0, 0, 0.08)' },
+      ios: { shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.08, shadowRadius: 6 },
+      android: { elevation: 3 },
+    }),
+  },
+  suggestionRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  suggestionName: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#1A2B42',
+  },
+  suggestionAddress: {
+    fontSize: 11.5,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  osmAttributionBar: {
+    backgroundColor: '#F8FAFC',
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    alignItems: 'center',
+  },
+  osmAttributionText: {
+    fontSize: 10.5,
+    color: '#94A3B8',
+  },
+  emptyDestNotice: {
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+  },
+  emptyDestNoticeText: {
+    fontSize: 12,
+    color: '#94A3B8',
+    fontStyle: 'italic',
+  },
+  errorText: {
+    fontFamily: FONTS.medium,
+    fontSize: 12.5,
+    color: '#EF4444',
+    marginTop: 8,
+  },
+  publishBtn: {
+    backgroundColor: '#0A84FF',
+    paddingVertical: 14,
+    borderRadius: RADII.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 16,
+  },
+  publishBtnText: {
+    fontFamily: FONTS.bold,
+    fontSize: 14.5,
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  infoNoteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 10,
+  },
+  infoNoteText: {
+    fontFamily: FONTS.medium,
+    fontSize: 13,
+    color: '#7A8B9E',
   },
 });

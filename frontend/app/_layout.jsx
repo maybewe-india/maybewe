@@ -16,6 +16,7 @@ import { AuthProvider, useAuth } from '../lib/authContext';
 import { ThemeProvider, useTheme } from '../lib/themeContext';
 import { COLORS, FONTS } from '../lib/theme';
 import TestNavigatorModal from '../components/TestNavigatorModal';
+import { getOnboardingProgress } from '../lib/onboardingService';
 
 function AuthRouteGuard({ children }) {
   const { session, user, profile, isLoading, isPasswordRecovery, hasAgreedToGuidelines } = useAuth();
@@ -54,35 +55,54 @@ function AuthRouteGuard({ children }) {
     console.log('[AuthGuard] route:', segments.join('/'), 'isAuthenticated:', isAuthenticated, 'isVerified:', isVerified, 'hasAgreedToGuidelines:', hasAgreedToGuidelines);
 
     if (isAuthenticated) {
-      // User is logged in
-      if (!isVerified) {
-        // Unverified user MUST agree to guidelines then complete selfie verification before entering tabs
-        if (!hasAgreedToGuidelines) {
-          if (currentSubRoute !== 'guidelines') {
-            console.log('[AuthGuard] Unverified user needs guidelines -> Redirecting to /(auth)/guidelines');
-            router.replace('/(auth)/guidelines');
-          }
-        } else {
-          if (currentSubRoute !== 'verification') {
-            console.log('[AuthGuard] Unverified user with guidelines agreed -> Redirecting to /(auth)/verification');
-            router.replace('/(auth)/verification');
-          }
-        }
-      } else {
-        // Verified user: redirect directly from any auth screen to tabs
-        const isAuthScreen =
-          currentSubRoute === 'welcome' ||
-          currentSubRoute === 'login' ||
-          currentSubRoute === 'signup' ||
-          currentSubRoute === 'forgot-password' ||
-          currentSubRoute === 'theme-selection' ||
-          currentSubRoute === 'guidelines' ||
-          currentSubRoute === 'verification';
+      // Wait until profile has finished loading before making onboarding routing decisions
+      if (!profile) return;
 
-        if (inAuthGroup && isAuthScreen) {
-          console.log('[AuthGuard] Verified user on auth screen -> Redirecting to /(tabs)');
+      // 1. Check if required onboarding steps are complete
+      const onboardingProgress = getOnboardingProgress(profile);
+      if (onboardingProgress.needsOnboarding) {
+        if (currentSubRoute !== 'onboarding' && currentSubRoute !== 'terms' && currentSubRoute !== 'privacy') {
+          console.log('[AuthGuard] User needs onboarding -> Redirecting to /(auth)/onboarding');
+          router.replace('/(auth)/onboarding');
+          return;
+        }
+        return;
+      }
+
+      // 2. User has completed onboarding:
+      // If user is on any pre-login auth screen, navigate directly to Home!
+      const isPreLoginAuthScreen =
+        currentSubRoute === 'welcome' ||
+        currentSubRoute === 'login' ||
+        currentSubRoute === 'signup' ||
+        currentSubRoute === 'forgot-password' ||
+        currentSubRoute === 'theme-selection';
+
+      if (inAuthGroup && isPreLoginAuthScreen) {
+        console.log('[AuthGuard] Onboarding completed -> Navigating to /(tabs)');
+        router.replace('/(tabs)');
+        return;
+      }
+
+      // When finishing onboarding, continue to identity verification (or Home if already verified)
+      if (inAuthGroup && currentSubRoute === 'onboarding') {
+        if (!isVerified && !hasAgreedToGuidelines) {
+          console.log('[AuthGuard] Onboarding completed -> Navigating to /(auth)/guidelines');
+          router.replace('/(auth)/guidelines');
+        } else if (!isVerified) {
+          console.log('[AuthGuard] Onboarding completed -> Navigating to /(auth)/verification');
+          router.replace('/(auth)/verification');
+        } else {
+          console.log('[AuthGuard] Onboarding completed -> Navigating to /(tabs)');
           router.replace('/(tabs)');
         }
+        return;
+      }
+
+      // For unverified users outside the tab experience who haven't completed safety guidelines
+      if (!isVerified && !hasAgreedToGuidelines && inAuthGroup && currentSubRoute !== 'guidelines' && currentSubRoute !== 'terms' && currentSubRoute !== 'privacy') {
+        router.replace('/(auth)/guidelines');
+        return;
       }
     } else {
       // User is not logged in: only public auth screens are allowed
@@ -91,7 +111,9 @@ function AuthRouteGuard({ children }) {
         currentSubRoute === 'login' ||
         currentSubRoute === 'signup' ||
         currentSubRoute === 'forgot-password' ||
-        currentSubRoute === 'reset-password';
+        currentSubRoute === 'reset-password' ||
+        currentSubRoute === 'terms' ||
+        currentSubRoute === 'privacy';
 
       if (!inAuthGroup || !isPublicAuthScreen) {
         console.log('[AuthGuard] Unauthenticated access to', segments.join('/'), '-> Redirecting to /(auth)/welcome');
@@ -221,6 +243,34 @@ export default function RootLayout() {
               background-color: #F7F5F0 !important;
               box-shadow: 0 20px 60px rgba(23, 24, 23, 0.12), 0 0 0 1px rgba(215, 210, 200, 0.65) !important;
             }
+
+            /* React Native Web Modal Portal Constraint on Desktop:
+               ModalPortal appends a plain <div> to document.body, inside of which ModalContent has [aria-modal="true"].
+               Constrain both the portal container and modal element to mobile-width (480px) and center them */
+            body > div:not(#root) {
+              max-width: 480px !important;
+              left: 50% !important;
+              right: auto !important;
+              transform: translateX(-50%) !important;
+              position: fixed !important;
+              top: 0 !important;
+              bottom: 0 !important;
+              width: 100% !important;
+              overflow: hidden !important;
+              box-shadow: 0 20px 60px rgba(23, 24, 23, 0.25) !important;
+              pointer-events: none !important;
+            }
+            body > div:not(#root) > * {
+              pointer-events: auto !important;
+            }
+            div[aria-modal="true"] {
+              max-width: 480px !important;
+              left: 50% !important;
+              right: auto !important;
+              transform: translateX(-50%) !important;
+              width: 100% !important;
+            }
+
             /* When showcase screen is opened on laptop, allow full desktop width */
             body.showcase-wide #root,
             #root:has([data-showcase="true"]) {
@@ -280,6 +330,27 @@ export default function RootLayout() {
                   />
                   <Stack.Screen
                     name="settings"
+                    options={{
+                      headerShown: false,
+                      presentation: 'card',
+                    }}
+                  />
+                  <Stack.Screen
+                    name="hangouts"
+                    options={{
+                      headerShown: false,
+                      presentation: 'card',
+                    }}
+                  />
+                  <Stack.Screen
+                    name="add-friends"
+                    options={{
+                      headerShown: false,
+                      presentation: 'card',
+                    }}
+                  />
+                  <Stack.Screen
+                    name="profile/[id]"
                     options={{
                       headerShown: false,
                       presentation: 'card',

@@ -9,12 +9,18 @@ import { PLACES_DATA } from '../data/placesData.js';
 import { supabase, isSupabaseConfigured, isValidUUID } from './supabaseClient.js';
 import { resolveDestinationImageUri } from './destinationImageResolver.js';
 import { uploadMedia, isLocalMediaUri, CANONICAL_BUCKETS } from './storage.js';
+import { getOrCreateTripChat, addUserToTripChat, getTripChatGroup } from './groupChat.js';
+import { notifyTripJoinRequest, notifyTripJoinAccepted, notifyTripCancelled } from './notifications.js';
 
 const ITINERARY_STORAGE_PREFIX = '@maybewe_trip_itinerary_';
 const PACKING_STORAGE_PREFIX = '@maybewe_trip_packing_';
 const NOTES_STORAGE_PREFIX = '@maybewe_trip_notes_';
 export const USER_TRIPS_STORAGE_PREFIX = '@maybewe_user_trips_';
 const SAVED_TRIPS_STORAGE_KEY = '@maybewe_saved_trips_v1';
+export const TRIP_REQUESTS_PREFIX = '@maybewe_trip_requests_';
+export const TRIP_MEMBERS_PREFIX = '@maybewe_trip_members_';
+export const USER_JOINED_TRIPS_PREFIX = '@maybewe_user_joined_trips_';
+export const USER_REQUESTED_TRIPS_PREFIX = '@maybewe_user_requested_trips_';
 
 export const TIME_SLOTS = [
   { id: 'morning', label: 'Morning', icon: 'sunny-outline', timeRange: '08:00 AM – 12:00 PM' },
@@ -70,11 +76,34 @@ export function normalizeTrip(rawTrip) {
   const cover = rawTrip.cover_url || rawTrip.cover_image || resolveDestinationImageUri(destination);
   const title = rawTrip.title || `${destination} Journey`;
 
+  // Extract starting location if present or parse from structured prefix in looking_for
+  let startingLocation = rawTrip.starting_location || rawTrip.start_location || rawTrip.from_location || '';
+  let lookingFor = rawTrip.looking_for || '';
+  if (!startingLocation && typeof lookingFor === 'string' && lookingFor.startsWith('[From: ')) {
+    const endBracket = lookingFor.indexOf(']');
+    if (endBracket > 7) {
+      startingLocation = lookingFor.slice(7, endBracket).trim();
+      lookingFor = lookingFor.slice(endBracket + 1).trim();
+    }
+  }
+
+  // Extract cancellation reason if present in looking_for
+  let cancellationReason = rawTrip.cancellation_reason || '';
+  if (!cancellationReason && typeof lookingFor === 'string' && lookingFor.includes('[Cancelled: ')) {
+    const startIdx = lookingFor.indexOf('[Cancelled: ');
+    const endBracket = lookingFor.indexOf(']', startIdx);
+    if (endBracket > startIdx + 12) {
+      cancellationReason = lookingFor.slice(startIdx + 12, endBracket).trim();
+      lookingFor = (lookingFor.slice(0, startIdx) + lookingFor.slice(endBracket + 1)).trim();
+    }
+  }
+
   return {
     ...rawTrip,
     id,
     user_id: rawTrip.user_id,
     destination,
+    starting_location: startingLocation,
     title,
     date_from: dateFrom,
     date_to: dateTo,
@@ -83,14 +112,23 @@ export function normalizeTrip(rawTrip) {
     cover_url: cover,
     cover_image: cover,
     travel_style: rawTrip.travel_style || 'Culture & Food',
-    looking_for: rawTrip.looking_for || '',
+    transport: rawTrip.transport || 'Car',
+    budget: rawTrip.budget || (rawTrip.estimated_budget ? `₹${rawTrip.estimated_budget}` : '₹5,000 – 7,000'),
+    group_size: rawTrip.group_size || '4 – 8',
+    accommodation: rawTrip.accommodation || 'Homestay / Stay',
+    description: rawTrip.description || lookingFor,
+    require_approval: rawTrip.require_approval !== false,
+    looking_for: lookingFor,
     status: rawTrip.status || 'active',
+    cancellation_reason: cancellationReason,
+    cancelled_at: rawTrip.cancelled_at || null,
     is_public: rawTrip.is_public !== false,
     estimated_budget: rawTrip.estimated_budget != null ? Number(rawTrip.estimated_budget) : null,
     currency: rawTrip.currency || 'INR',
     days: Array.isArray(rawTrip.days) ? rawTrip.days : [],
     matched_count: rawTrip.matched_count || 0,
     created_at: rawTrip.created_at || new Date().toISOString(),
+    chat_group_id: rawTrip.chat_group_id || null,
   };
 }
 
@@ -327,12 +365,23 @@ export async function getTripById(tripId, userId) {
     try {
       const { data, error } = await supabase
         .from('trips')
-        .select('*')
+        .select('*, users:user_id(id, name, avatar_url, verification_status)')
         .eq('id', tripId)
         .maybeSingle();
 
       if (!error && data) {
-        return normalizeTrip(data);
+        if (data.deleted_at) return null;
+        if (data.is_public === false && data.user_id !== userId) return null;
+        const norm = normalizeTrip(data);
+        if (data.users) {
+          norm.host = {
+            id: data.users.id,
+            name: data.users.name || 'Explorer',
+            avatar: data.users.avatar_url || null,
+            is_verified: data.users.verification_status === 'verified',
+          };
+        }
+        return norm;
       }
     } catch (err) {
       console.warn('Error fetching trip by ID from Supabase:', err);
@@ -430,14 +479,17 @@ export async function createTrip(payload = {}, currentUserId) {
     }
 
     try {
+      const startingLocation = (payload.starting_location || payload.start_location || payload.from_location || '').trim();
+      const rawLookingFor = (payload.looking_for || '').trim();
+      const dbLookingFor = startingLocation ? `[From: ${startingLocation}] ${rawLookingFor}`.trim() : (rawLookingFor || null);
+
       const dbPayload = {
         user_id: currentUserId,
         destination,
         date_from: dateFrom,
         date_to: dateTo,
         travel_style: payload.travel_style || 'Culture & Food',
-        looking_for: payload.looking_for || null,
-        cover_url: coverUrl,
+        looking_for: dbLookingFor,
         status: 'active',
         is_public: payload.is_public !== false,
       };
@@ -484,7 +536,35 @@ export async function createTrip(payload = {}, currentUserId) {
       }
 
       if (data) {
-        const normalized = normalizeTrip(data);
+        const normalized = normalizeTrip({
+          ...data,
+          title: payload.title || `${destination} Trip`,
+          starting_location: startingLocation || data.starting_location,
+          transport: payload.transport || 'Car',
+          budget: payload.budget || (payload.estimated_budget ? `₹${payload.estimated_budget}` : '₹5,000 – 7,000'),
+          group_size: payload.group_size || '4 – 8',
+          accommodation: payload.accommodation || 'Homestay / Stay',
+          description: payload.description || payload.looking_for || '',
+          require_approval: payload.require_approval !== false,
+        });
+
+        // Automatically create dedicated group chat for this trip
+        try {
+          const chatRes = await getOrCreateTripChat(normalized.id, currentUserId, {
+            title: normalized.title,
+            destination,
+            cover_url: coverUrl,
+            description: normalized.description,
+            date_from: dateFrom,
+            date_to: dateTo,
+          });
+          if (chatRes?.success && chatRes.id) {
+            normalized.chat_group_id = chatRes.id;
+          }
+        } catch (chatErr) {
+          console.warn('Trip group chat creation warning:', chatErr);
+        }
+
         // Update user-scoped cache
         try {
           const currentList = await getUserTrips(currentUserId);
@@ -503,13 +583,22 @@ export async function createTrip(payload = {}, currentUserId) {
   }
 
   // Demo / Offline Mode ONLY when Supabase is not configured
+  const startingLocation = (payload.starting_location || payload.start_location || payload.from_location || '').trim();
   const demoTrip = normalizeTrip({
     id: `trip-local-${Date.now()}`,
     user_id: currentUserId,
+    title: payload.title || `${destination} Trip`,
     destination,
+    starting_location: startingLocation,
     date_from: dateFrom,
     date_to: dateTo,
     travel_style: payload.travel_style || 'Culture & Food',
+    transport: payload.transport || 'Car',
+    budget: payload.budget || (payload.estimated_budget ? `₹${payload.estimated_budget}` : '₹5,000 – 7,000'),
+    group_size: payload.group_size || '4 – 8',
+    accommodation: payload.accommodation || 'Homestay / Stay',
+    description: payload.description || payload.looking_for || '',
+    require_approval: payload.require_approval !== false,
     looking_for: payload.looking_for || '',
     cover_url: coverUrl,
     status: 'active',
@@ -517,6 +606,23 @@ export async function createTrip(payload = {}, currentUserId) {
     estimated_budget: payload.estimated_budget ? Number(payload.estimated_budget) : null,
     created_at: new Date().toISOString(),
   });
+
+  // Automatically create dedicated group chat for this trip locally
+  try {
+    const chatRes = await getOrCreateTripChat(demoTrip.id, currentUserId, {
+      title: demoTrip.title,
+      destination,
+      cover_url: coverUrl,
+      description: demoTrip.description,
+      date_from: dateFrom,
+      date_to: dateTo,
+    });
+    if (chatRes?.success && chatRes.id) {
+      demoTrip.chat_group_id = chatRes.id;
+    }
+  } catch (chatErr) {
+    console.warn('Demo trip chat creation warning:', chatErr);
+  }
 
   try {
     const storageKey = USER_TRIPS_STORAGE_PREFIX + currentUserId;
@@ -579,8 +685,9 @@ export async function updateTrip(tripId, updates = {}, currentUserId) {
       if (updates.estimated_budget !== undefined) {
         dbUpdates.estimated_budget = updates.estimated_budget != null ? Number(updates.estimated_budget) : null;
       }
+      let resolvedCoverUrl = updates.cover_url;
       if (updates.destination && !updates.cover_url) {
-        dbUpdates.cover_url = resolveDestinationImageUri(updates.destination.trim());
+        resolvedCoverUrl = resolveDestinationImageUri(updates.destination.trim());
       } else if (updates.cover_url) {
         if (isLocalMediaUri(updates.cover_url)) {
           const uploadRes = await uploadMedia({
@@ -590,12 +697,8 @@ export async function updateTrip(tripId, updates = {}, currentUserId) {
             prefix: 'trip',
           });
           if (uploadRes.success && uploadRes.url) {
-            dbUpdates.cover_url = uploadRes.url;
-          } else {
-            dbUpdates.cover_url = updates.cover_url;
+            resolvedCoverUrl = uploadRes.url;
           }
-        } else {
-          dbUpdates.cover_url = updates.cover_url;
         }
       }
 
@@ -633,7 +736,10 @@ export async function updateTrip(tripId, updates = {}, currentUserId) {
       }
 
       if (data) {
-        const normalized = normalizeTrip(data);
+        const normalized = normalizeTrip({
+          ...data,
+          ...(resolvedCoverUrl ? { cover_url: resolvedCoverUrl, cover_image: resolvedCoverUrl } : {}),
+        });
         // Update user-scoped cache
         try {
           const list = await getUserTrips(currentUserId);
@@ -715,6 +821,691 @@ export async function deleteTrip(tripId, currentUserId) {
   } catch {}
 
   return { success: true };
+}
+
+/**
+ * Cancel a trip (status change, NOT deletion).
+ * Updates status to 'cancelled', records cancellation reason,
+ * notifies all actual trip members, posts cancellation to group chat,
+ * and preserves group chat and historical records.
+ */
+export async function cancelTrip(tripId, currentUserId, reason = '', hostInfo = {}) {
+  if (!tripId || !currentUserId) {
+    return { success: false, error: 'Trip identifier and user authorization required.' };
+  }
+  if (!reason || !reason.trim()) {
+    return { success: false, error: 'A cancellation reason is required.' };
+  }
+
+  const cancelledAt = new Date().toISOString();
+  const cleanReason = reason.trim();
+
+  // 1. Supabase update if configured
+  if (isSupabaseConfigured && isValidUUID(tripId) && isValidUUID(currentUserId)) {
+    try {
+      const { data: currentData } = await supabase
+        .from('trips')
+        .select('looking_for')
+        .eq('id', tripId)
+        .eq('user_id', currentUserId)
+        .maybeSingle();
+
+      const baseLookingFor = currentData?.looking_for || '';
+      const updatedLookingFor = `[Cancelled: ${cleanReason}] ${baseLookingFor}`.trim();
+
+      const { error: updErr } = await supabase
+        .from('trips')
+        .update({
+          status: 'cancelled',
+          looking_for: updatedLookingFor,
+          updated_at: cancelledAt,
+        })
+        .eq('id', tripId)
+        .eq('user_id', currentUserId);
+
+      if (updErr) {
+        console.warn('Supabase cancel trip error:', updErr);
+      }
+    } catch (err) {
+      console.warn('Supabase cancel trip exception:', err);
+    }
+  }
+
+  // 2. Update user trips storage & local cache
+  try {
+    const list = await getUserTrips(currentUserId);
+    const updatedList = list.map((t) => {
+      if (t.id === tripId) {
+        return {
+          ...t,
+          status: 'cancelled',
+          cancellation_reason: cleanReason,
+          cancelled_at: cancelledAt,
+        };
+      }
+      return t;
+    });
+    await AsyncStorage.setItem(USER_TRIPS_STORAGE_PREFIX + currentUserId, JSON.stringify(updatedList));
+  } catch (err) {
+    console.warn('Local storage cancel error:', err);
+  }
+
+  // 3. Notify trip members and post cancellation notice to trip group chat
+  try {
+    const members = await getTripMembers(tripId);
+    for (const member of members) {
+      if (member.user_id && member.user_id !== currentUserId) {
+        await notifyTripCancelled({
+          recipientId: member.user_id,
+          hostId: currentUserId,
+          hostName: hostInfo.name || hostInfo.full_name || 'Trip Host',
+          tripId,
+          tripTitle: hostInfo.tripTitle || hostInfo.title || 'Trip',
+          reason: cleanReason,
+        });
+      }
+    }
+
+    // Post cancellation notice to group chat
+    const chatGroup = await getTripChatGroup(tripId);
+    if (chatGroup?.id) {
+      // Send a system message in the trip chat group
+      try {
+        const { sendChatMessage } = await import('./groupChat.js');
+        await sendChatMessage({
+          groupId: chatGroup.id,
+          senderId: currentUserId,
+          senderName: hostInfo.name || 'Trip Host',
+          content: `⚠️ TRIP CANCELLED: The host has cancelled this trip.\nReason: ${cleanReason}`,
+          messageType: 'system',
+        });
+      } catch {}
+    }
+  } catch (err) {
+    console.warn('Trip cancellation member notification warning:', err);
+  }
+
+  return { success: true, status: 'cancelled', cancellation_reason: cleanReason, cancelled_at: cancelledAt };
+}
+
+/**
+ * Request to join a trip.
+ * Stores the join request and notifies the trip admin.
+ */
+export async function requestToJoinTrip(trip, user, note = '') {
+  if (!trip?.id || !user?.id) {
+    return { success: false, error: 'Trip and traveler details required.' };
+  }
+
+  let hostId = trip.user_id;
+  let tripTitle = trip.title || trip.destination;
+  let tripDestination = trip.destination || '';
+
+  // Resolve host ID from actual Supabase trip record if missing
+  if (!hostId && isSupabaseConfigured && isValidUUID(trip.id)) {
+    try {
+      const { data: dbTrip } = await supabase
+        .from('trips')
+        .select('user_id, destination, status, is_public')
+        .eq('id', trip.id)
+        .maybeSingle();
+      if (dbTrip) {
+        if (dbTrip.status !== 'active' || dbTrip.is_public === false) {
+          return { success: false, error: 'This trip is no longer accepting join requests.' };
+        }
+        hostId = dbTrip.user_id;
+        tripDestination = tripDestination || dbTrip.destination || '';
+        tripTitle = tripTitle || dbTrip.destination || 'Trip';
+      }
+    } catch {}
+  }
+
+  if (!hostId) {
+    return { success: false, error: 'Could not resolve trip host.' };
+  }
+
+  if (hostId === user.id) {
+    return { success: false, error: 'You are the host of this trip.' };
+  }
+
+  const requesterName = user.name || user.full_name || user.username || 'Traveler';
+  const requestId = `req-${trip.id}-${user.id}`;
+  const requestObj = {
+    id: requestId,
+    trip_id: trip.id,
+    trip_title: tripTitle,
+    trip_destination: tripDestination,
+    user_id: user.id,
+    user_name: requesterName,
+    user_avatar: user.avatar_url || user.avatar || null,
+    user_verification_status: user.verification_status || 'not_started',
+    note: note.trim(),
+    status: 'pending',
+    created_at: new Date().toISOString(),
+  };
+
+  let persistedMatchId = null;
+
+  // 1. Supabase matches record if configured
+  if (isSupabaseConfigured && isValidUUID(trip.id) && isValidUUID(user.id) && isValidUUID(hostId)) {
+    try {
+      // Check for existing match row on this trip (avoids 42P10 expression-index upsert error)
+      const { data: existingMatch, error: checkErr } = await supabase
+        .from('matches')
+        .select('id, status')
+        .eq('trip_id', trip.id)
+        .or(`and(user_a_id.eq.${user.id},user_b_id.eq.${hostId}),and(user_a_id.eq.${hostId},user_b_id.eq.${user.id})`)
+        .maybeSingle();
+
+      if (checkErr) {
+        return { success: false, error: checkErr.message || 'Could not verify existing request.' };
+      }
+
+      if (existingMatch) {
+        if (existingMatch.status === 'pending') {
+          return {
+            success: false,
+            isDuplicate: true,
+            error: 'Your request to join this trip is already pending host approval.',
+          };
+        }
+        if (existingMatch.status === 'accepted') {
+          return {
+            success: false,
+            isDuplicate: true,
+            error: 'You are already a member of this trip.',
+          };
+        }
+        // Previously declined -> re-request via secure resubmit_trip_join_request RPC
+        let resubmittedId = null;
+        if (typeof supabase.rpc === 'function') {
+          const { data: rpcRes, error: rpcErr } = await supabase.rpc('resubmit_trip_join_request', {
+            p_trip_id: trip.id,
+          });
+          if (!rpcErr && rpcRes?.success) {
+            resubmittedId = rpcRes.id || existingMatch.id;
+          } else if (rpcErr) {
+            const msg = String(rpcErr.message || '').toLowerCase();
+            const isMissingRpc =
+              rpcErr.code === '42883' ||
+              rpcErr.code === 'PGRST202' ||
+              msg.includes('could not find the function') ||
+              msg.includes('does not exist');
+            if (!isMissingRpc) {
+              return { success: false, error: rpcErr.message || 'Could not resubmit join request.' };
+            }
+          }
+        }
+
+        if (!resubmittedId) {
+          const { data: updatedMatch, error: updateErr } = await supabase
+            .from('matches')
+            .update({ status: 'pending' })
+            .eq('id', existingMatch.id)
+            .select('id')
+            .single();
+
+          if (updateErr) {
+            return { success: false, error: updateErr.message || 'Could not resubmit join request.' };
+          }
+          resubmittedId = updatedMatch?.id || existingMatch.id;
+        }
+        persistedMatchId = resubmittedId;
+      } else {
+        const { data: insertedMatch, error: insertErr } = await supabase
+          .from('matches')
+          .insert([
+            {
+              user_a_id: user.id,
+              user_b_id: hostId,
+              trip_id: trip.id,
+              status: 'pending',
+            },
+          ])
+          .select('id')
+          .single();
+
+        if (insertErr) {
+          return { success: false, error: insertErr.message || 'Could not submit join request.' };
+        }
+        persistedMatchId = insertedMatch?.id || null;
+      }
+    } catch (err) {
+      console.warn('Supabase match insert error:', err);
+      return { success: false, error: err?.message || 'Network error submitting join request.' };
+    }
+  }
+
+  // 2. Local storage for trip requests (with duplicate protection)
+  try {
+    const raw = await AsyncStorage.getItem(TRIP_REQUESTS_PREFIX + trip.id);
+    const existing = raw ? JSON.parse(raw) : [];
+    const existingLocal = existing.find((r) => r.user_id === user.id);
+    if (!isSupabaseConfigured && existingLocal && existingLocal.status === 'pending') {
+      return {
+        success: false,
+        isDuplicate: true,
+        error: 'Your request to join this trip is already pending host approval.',
+      };
+    }
+    const filtered = existing.filter((r) => r.user_id !== user.id);
+    filtered.push({ ...requestObj, match_id: persistedMatchId });
+    await AsyncStorage.setItem(TRIP_REQUESTS_PREFIX + trip.id, JSON.stringify(filtered));
+
+    // Also update user's requested trips
+    const uRaw = await AsyncStorage.getItem(USER_REQUESTED_TRIPS_PREFIX + user.id);
+    const uExisting = uRaw ? JSON.parse(uRaw) : [];
+    const uFiltered = uExisting.filter((id) => id !== trip.id);
+    uFiltered.push(trip.id);
+    await AsyncStorage.setItem(USER_REQUESTED_TRIPS_PREFIX + user.id, JSON.stringify(uFiltered));
+  } catch (err) {
+    console.warn('Local storage request error:', err);
+  }
+
+  // 3. Notify host through persistent notification system (only after request succeeded)
+  let notificationSent = false;
+  let notificationError = null;
+  try {
+    const notifRes = await notifyTripJoinRequest({
+      recipientId: hostId,
+      requesterId: user.id,
+      requesterName,
+      tripId: trip.id,
+      tripTitle,
+      destination: tripDestination,
+      matchId: persistedMatchId,
+    });
+    notificationSent = Boolean(notifRes?.success);
+    if (!notificationSent) {
+      notificationError = notifRes?.error || 'Host notification could not be delivered.';
+    }
+  } catch (err) {
+    notificationError = err?.message || 'Host notification could not be delivered.';
+    console.warn('Notification warning:', err);
+  }
+
+  return {
+    success: true,
+    notificationSent,
+    notificationError,
+    request: { ...requestObj, match_id: persistedMatchId },
+  };
+}
+
+/**
+ * Safely retry ONLY the host join-request notification without duplicating the match row.
+ */
+export async function retryTripJoinNotification(trip, user, matchId = null) {
+  if (!trip?.id || !user?.id) {
+    return { success: false, error: 'Trip and traveler details required.' };
+  }
+  const hostId = trip.user_id;
+  if (!hostId) {
+    return { success: false, error: 'Trip host not found.' };
+  }
+  const requesterName = user.name || user.full_name || user.username || 'Traveler';
+  const res = await notifyTripJoinRequest({
+    recipientId: hostId,
+    requesterId: user.id,
+    requesterName,
+    tripId: trip.id,
+    tripTitle: trip.title || trip.destination,
+    destination: trip.destination || '',
+    matchId,
+  });
+  return {
+    success: Boolean(res?.success),
+    isDuplicate: Boolean(res?.isDuplicate),
+    error: res?.success ? null : (res?.error || 'Could not deliver notification.'),
+  };
+}
+
+/**
+ * Accept or reject a trip join request.
+ * When accepted:
+ * - Updates join request status to 'accepted'
+ * - Adds user to trip members
+ * - Automatically adds user to the trip group chat
+ * - Updates available spots
+ * - Notifies applicant
+ */
+export async function respondToTripJoinRequest(trip, requesterId, decision, hostUser) {
+  if (!trip?.id || !requesterId || !hostUser?.id) {
+    return { success: false, error: 'Invalid parameters for join request response.' };
+  }
+  if (trip.user_id !== hostUser.id) {
+    return { success: false, error: 'Unauthorized: Only the trip host can approve or decline requests.' };
+  }
+
+  const isAccept = decision === 'accept';
+  const newStatus = isAccept ? 'accepted' : 'rejected';
+
+  // Read cached requester info for local cache sync after DB commit
+  let requesterInfo = null;
+  let existingLocalRequests = [];
+  try {
+    const raw = await AsyncStorage.getItem(TRIP_REQUESTS_PREFIX + trip.id);
+    existingLocalRequests = raw ? JSON.parse(raw) : [];
+    requesterInfo = existingLocalRequests.find((r) => r.user_id === requesterId) || null;
+  } catch {}
+
+  let usedAtomicRpc = false;
+
+  // 1. Supabase Atomic RPC first (single transaction for matches + chat_groups + chat_group_members + notification)
+  if (isSupabaseConfigured && isValidUUID(trip.id) && isValidUUID(requesterId) && isValidUUID(hostUser.id)) {
+    let rpcAvailable = typeof supabase.rpc === 'function';
+    if (rpcAvailable) {
+      try {
+        const { data: rpcData, error: rpcErr } = await supabase.rpc('accept_or_decline_trip_join_request', {
+          p_trip_id: trip.id,
+          p_requester_id: requesterId,
+          p_decision: isAccept ? 'accept' : 'decline',
+        });
+
+        if (!rpcErr && rpcData?.success) {
+          usedAtomicRpc = true;
+        } else if (rpcErr) {
+          const msg = String(rpcErr.message || '').toLowerCase();
+          const isMissingRpc =
+            rpcErr.code === '42883' ||
+            rpcErr.code === 'PGRST202' ||
+            msg.includes('could not find the function') ||
+            msg.includes('does not exist');
+          if (!isMissingRpc) {
+            return { success: false, error: rpcErr.message || 'Could not process join request.' };
+          }
+          rpcAvailable = false;
+        }
+      } catch {
+        rpcAvailable = false;
+      }
+    }
+
+    // 1b. Compensated fallback when Migration 31 RPC is not yet deployed
+    if (!usedAtomicRpc && !rpcAvailable) {
+      try {
+        const { error: updateErr } = await supabase
+          .from('matches')
+          .update({ status: isAccept ? 'accepted' : 'declined' })
+          .eq('trip_id', trip.id)
+          .eq('user_a_id', requesterId)
+          .eq('user_b_id', hostUser.id);
+
+        if (updateErr) {
+          return { success: false, error: updateErr.message || 'Could not update request status.' };
+        }
+
+        if (isAccept) {
+          const chatRes = await addUserToTripChat(trip.id, requesterId, {
+            name: requesterInfo?.user_name || 'Traveler',
+            avatar_url: requesterInfo?.user_avatar || null,
+            host_id: hostUser.id,
+            trip_title: trip.title || trip.destination,
+            destination: trip.destination,
+          });
+
+          if (!chatRes || !chatRes.success) {
+            // Rollback compensation: revert match status back to pending so state never lies
+            try {
+              await supabase
+                .from('matches')
+                .update({ status: 'pending' })
+                .eq('trip_id', trip.id)
+                .eq('user_a_id', requesterId)
+                .eq('user_b_id', hostUser.id);
+            } catch {}
+            return {
+              success: false,
+              rolledBack: true,
+              error: chatRes?.error || 'Could not add traveler to the trip group chat. Request remains pending.',
+            };
+          }
+        }
+      } catch (err) {
+        console.warn('Supabase match update error:', err);
+        return { success: false, error: err?.message || 'Network error updating request.' };
+      }
+    }
+  } else if (isAccept) {
+    // Offline / non-UUID demo mode
+    const chatRes = await addUserToTripChat(trip.id, requesterId, {
+      name: requesterInfo?.user_name || 'Traveler',
+      avatar_url: requesterInfo?.user_avatar || null,
+    });
+    if (!chatRes || !chatRes.success) {
+      return { success: false, error: chatRes?.error || 'Could not add traveler to group chat.' };
+    }
+  }
+
+  // 2. Sync local caches ONLY AFTER database & group chat succeeded
+  try {
+    const updatedRequests = existingLocalRequests.map((r) =>
+      r.user_id === requesterId ? { ...r, status: newStatus } : r
+    );
+    await AsyncStorage.setItem(TRIP_REQUESTS_PREFIX + trip.id, JSON.stringify(updatedRequests));
+
+    if (isAccept) {
+      const mRaw = await AsyncStorage.getItem(TRIP_MEMBERS_PREFIX + trip.id);
+      const members = mRaw ? JSON.parse(mRaw) : [];
+      if (!members.some((m) => m.user_id === requesterId)) {
+        members.push({
+          user_id: requesterId,
+          name: requesterInfo?.user_name || 'Traveler',
+          avatar_url: requesterInfo?.user_avatar || null,
+          role: 'member',
+          joined_at: new Date().toISOString(),
+        });
+        await AsyncStorage.setItem(TRIP_MEMBERS_PREFIX + trip.id, JSON.stringify(members));
+      }
+
+      const uRaw = await AsyncStorage.getItem(USER_JOINED_TRIPS_PREFIX + requesterId);
+      const uJoined = uRaw ? JSON.parse(uRaw) : [];
+      if (!uJoined.includes(trip.id)) {
+        uJoined.push(trip.id);
+        await AsyncStorage.setItem(USER_JOINED_TRIPS_PREFIX + requesterId, JSON.stringify(uJoined));
+      }
+
+      // If atomic RPC wasn't used, send acceptance notification via client helper
+      if (!usedAtomicRpc) {
+        await notifyTripJoinAccepted({
+          recipientId: requesterId,
+          hostId: hostUser.id,
+          hostName: hostUser.name || hostUser.full_name || 'Host',
+          tripId: trip.id,
+          tripTitle: trip.title || trip.destination,
+          destination: trip.destination,
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('Local cache sync error:', err);
+  }
+
+  return { success: true, status: newStatus };
+}
+
+/**
+ * Retrieve members for a trip (from Supabase accepted matches + local cache).
+ */
+export async function getTripMembers(tripId) {
+  if (!tripId) return [];
+  const merged = [];
+  const seen = new Set();
+
+  if (isSupabaseConfigured && isValidUUID(tripId)) {
+    try {
+      const { data, error } = await supabase
+        .from('matches')
+        .select('id, user_a_id, created_at, requester:user_a_id(id, name, avatar_url, verification_status)')
+        .eq('trip_id', tripId)
+        .eq('status', 'accepted');
+      if (!error && Array.isArray(data)) {
+        data.forEach((m) => {
+          if (m.user_a_id && !seen.has(m.user_a_id)) {
+            seen.add(m.user_a_id);
+            merged.push({
+              user_id: m.user_a_id,
+              name: m.requester?.name || 'Traveler',
+              avatar_url: m.requester?.avatar_url || null,
+              role: 'member',
+              joined_at: m.created_at,
+            });
+          }
+        });
+      }
+    } catch {}
+  }
+
+  try {
+    const raw = await AsyncStorage.getItem(TRIP_MEMBERS_PREFIX + tripId);
+    if (raw) {
+      const localList = JSON.parse(raw);
+      if (Array.isArray(localList)) {
+        localList.forEach((m) => {
+          if (m.user_id && !seen.has(m.user_id)) {
+            seen.add(m.user_id);
+            merged.push(m);
+          }
+        });
+      }
+    }
+  } catch {}
+  return merged;
+}
+
+/**
+ * Retrieve join requests for a trip (from Supabase matches + local cache).
+ */
+export async function getTripJoinRequests(tripId) {
+  if (!tripId) return [];
+  const merged = [];
+  const seen = new Set();
+
+  if (isSupabaseConfigured && isValidUUID(tripId)) {
+    try {
+      const { data, error } = await supabase
+        .from('matches')
+        .select('id, user_a_id, status, created_at, requester:user_a_id(id, name, avatar_url, verification_status)')
+        .eq('trip_id', tripId)
+        .order('created_at', { ascending: false });
+
+      if (!error && Array.isArray(data)) {
+        data.forEach((m) => {
+          if (m.user_a_id && !seen.has(m.user_a_id)) {
+            seen.add(m.user_a_id);
+            merged.push({
+              id: m.id,
+              trip_id: tripId,
+              user_id: m.user_a_id,
+              user_name: m.requester?.name || 'Traveler',
+              user_avatar: m.requester?.avatar_url || null,
+              user_verification_status: m.requester?.verification_status || 'not_started',
+              status: m.status === 'declined' ? 'rejected' : m.status,
+              created_at: m.created_at,
+            });
+          }
+        });
+      }
+    } catch {}
+  }
+
+  try {
+    const raw = await AsyncStorage.getItem(TRIP_REQUESTS_PREFIX + tripId);
+    if (raw) {
+      const localList = JSON.parse(raw);
+      if (Array.isArray(localList)) {
+        localList.forEach((r) => {
+          if (r.user_id && !seen.has(r.user_id)) {
+            seen.add(r.user_id);
+            merged.push(r);
+          }
+        });
+      }
+    }
+  } catch {}
+  return merged;
+}
+
+/**
+ * Retrieve IDs of trips joined by a user (Supabase accepted matches + local cache).
+ */
+export async function getUserJoinedTrips(userId) {
+  if (!userId) return [];
+  const set = new Set();
+
+  if (isSupabaseConfigured && isValidUUID(userId)) {
+    try {
+      const { data, error } = await supabase
+        .from('matches')
+        .select('trip_id')
+        .eq('user_a_id', userId)
+        .eq('status', 'accepted')
+        .not('trip_id', 'is', null);
+      if (!error && Array.isArray(data)) {
+        data.forEach((m) => m.trip_id && set.add(m.trip_id));
+      }
+    } catch {}
+  }
+
+  try {
+    const raw = await AsyncStorage.getItem(USER_JOINED_TRIPS_PREFIX + userId);
+    const local = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(local)) local.forEach((id) => set.add(id));
+  } catch {}
+  return [...set];
+}
+
+/**
+ * Retrieve IDs of trips requested by a user (Supabase pending matches + local cache).
+ */
+export async function getUserPendingRequests(userId) {
+  if (!userId) return [];
+  const set = new Set();
+
+  if (isSupabaseConfigured && isValidUUID(userId)) {
+    try {
+      const { data, error } = await supabase
+        .from('matches')
+        .select('trip_id')
+        .eq('user_a_id', userId)
+        .eq('status', 'pending')
+        .not('trip_id', 'is', null);
+      if (!error && Array.isArray(data)) {
+        data.forEach((m) => m.trip_id && set.add(m.trip_id));
+      }
+    } catch {}
+  }
+
+  try {
+    const raw = await AsyncStorage.getItem(USER_REQUESTED_TRIPS_PREFIX + userId);
+    const local = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(local)) local.forEach((id) => set.add(id));
+  } catch {}
+  return [...set];
+}
+
+/**
+ * Retrieve IDs of trips where the user's join request was declined in Supabase.
+ */
+export async function getUserDeclinedRequests(userId) {
+  if (!userId) return [];
+  const set = new Set();
+
+  if (isSupabaseConfigured && isValidUUID(userId)) {
+    try {
+      const { data, error } = await supabase
+        .from('matches')
+        .select('trip_id')
+        .eq('user_a_id', userId)
+        .eq('status', 'declined')
+        .not('trip_id', 'is', null);
+      if (!error && Array.isArray(data)) {
+        data.forEach((m) => m.trip_id && set.add(m.trip_id));
+      }
+    } catch {}
+  }
+
+  return [...set];
 }
 
 /**

@@ -60,13 +60,24 @@ export async function blockUser(userId) {
       }
     } catch {}
 
-    // Update match status in Supabase if configured
+    // Update match status in Supabase if configured (via RPC, with pre-migration fallback)
     if (isSupabaseConfigured) {
       try {
-        await supabase
-          .from('matches')
-          .update({ status: 'declined' })
-          .or(`user_a_id.eq.${userId},user_b_id.eq.${userId}`);
+        let usedRpc = false;
+        if (typeof supabase.rpc === 'function') {
+          const { error: rpcErr } = await supabase.rpc('decline_matches_with_user', {
+            p_other_user_id: userId,
+          });
+          if (!rpcErr) {
+            usedRpc = true;
+          }
+        }
+        if (!usedRpc) {
+          await supabase
+            .from('matches')
+            .update({ status: 'declined' })
+            .or(`user_a_id.eq.${userId},user_b_id.eq.${userId}`);
+        }
       } catch {}
     }
 

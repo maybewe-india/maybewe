@@ -304,6 +304,137 @@ export async function clearStoredUserLocation() {
   }
 }
 
+// ============================================================================
+// OPENSTREETMAP NOMINATIM DESTINATION SEARCH
+// ============================================================================
+const NOMINATIM_CACHE_PREFIX = '@maybewe_nominatim_cache_';
+const NOMINATIM_CACHE_TTL = 24 * 60 * 60 * 1000; // 24 hours
+const nominatimMemCache = new Map();
+let lastNominatimRequestTime = 0;
+
+/**
+ * Real location search powered by OpenStreetMap Nominatim with strict rate limiting,
+ * in-memory & safeStorage caching, and offline fallback.
+ */
+export async function searchNominatimPlaces(query) {
+  if (!query || typeof query !== 'string' || !query.trim()) {
+    return [];
+  }
+
+  const cleanQuery = query.trim().toLowerCase();
+  if (cleanQuery.length < 2) return [];
+
+  // 1. Check in-memory cache
+  const mem = nominatimMemCache.get(cleanQuery);
+  if (mem && Date.now() - mem.timestamp < NOMINATIM_CACHE_TTL) {
+    return mem.data;
+  }
+
+  // 2. Check persistent AsyncStorage cache
+  try {
+    const raw = await AsyncStorage.getItem(`${NOMINATIM_CACHE_PREFIX}${cleanQuery}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Date.now() - parsed.timestamp < NOMINATIM_CACHE_TTL && Array.isArray(parsed.data)) {
+        nominatimMemCache.set(cleanQuery, parsed);
+        return parsed.data;
+      }
+    }
+  } catch {}
+
+  const results = [];
+  const seenIds = new Set();
+
+  // 3. Rate-limit enforcement for OpenStreetMap usage policy (min 1 sec between network requests)
+  const now = Date.now();
+  const timeSinceLast = now - lastNominatimRequestTime;
+  if (timeSinceLast < 1000) {
+    await new Promise((res) => setTimeout(res, 1000 - timeSinceLast));
+  }
+  lastNominatimRequestTime = Date.now();
+
+  // 4. Fetch from OpenStreetMap Nominatim
+  try {
+    const encoded = encodeURIComponent(query.trim());
+    const url = `https://nominatim.openstreetmap.org/search?q=${encoded}&format=jsonv2&addressdetails=1&limit=6`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4500);
+
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'User-Agent': 'MaybeWe-Travel-App/1.0 (contact@maybewe.app)',
+        'Accept': 'application/json',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+
+    if (response.ok) {
+      const items = await response.json();
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          const lat = parseFloat(item.lat);
+          const lon = parseFloat(item.lon);
+          if (isNaN(lat) || isNaN(lon)) continue;
+
+          const key = `osm-${item.place_id || item.osm_id}`;
+          if (!seenIds.has(key)) {
+            seenIds.add(key);
+            const mainName = item.name || item.display_name.split(',')[0].trim();
+            results.push({
+              id: key,
+              place_id: String(item.place_id || item.osm_id || key),
+              name: mainName,
+              display_name: item.display_name,
+              address: item.display_name,
+              latitude: lat,
+              longitude: lon,
+              type: item.type || 'place',
+              attribution: '© OpenStreetMap contributors',
+            });
+          }
+        }
+      }
+    }
+  } catch (err) {
+    // Network or rate-limit failure; fallback handled below
+  }
+
+  // 5. Offline & curated fallback (search known hubs from city map)
+  if (results.length === 0) {
+    for (const [cityKey, stateName] of Object.entries(CITY_TO_STATE_MAP)) {
+      if (cityKey.includes(cleanQuery) || cleanQuery.includes(cityKey)) {
+        const key = `fallback-${cityKey}`;
+        if (!seenIds.has(key)) {
+          seenIds.add(key);
+          const capCity = cityKey.charAt(0).toUpperCase() + cityKey.slice(1);
+          results.push({
+            id: key,
+            place_id: key,
+            name: capCity,
+            display_name: `${capCity}, ${stateName}, India`,
+            address: `${capCity}, ${stateName}, India`,
+            latitude: cityKey === 'bengaluru' ? 12.9716 : cityKey === 'mumbai' ? 19.0760 : cityKey === 'delhi' ? 28.6139 : 13.0827,
+            longitude: cityKey === 'bengaluru' ? 77.5946 : cityKey === 'mumbai' ? 72.8777 : cityKey === 'delhi' ? 77.2090 : 80.2707,
+            type: 'city',
+            attribution: '© OpenStreetMap contributors',
+          });
+        }
+      }
+    }
+  }
+
+  // Cache results
+  if (results.length > 0) {
+    const entry = { timestamp: Date.now(), data: results };
+    nominatimMemCache.set(cleanQuery, entry);
+    AsyncStorage.setItem(`${NOMINATIM_CACHE_PREFIX}${cleanQuery}`, JSON.stringify(entry)).catch(() => {});
+  }
+
+  return results;
+}
+
 export default {
   LOCATION_PRIORITIES,
   DEFAULT_UNSET_LOCATION,
@@ -315,4 +446,5 @@ export default {
   getStoredUserLocation,
   saveStoredUserLocation,
   clearStoredUserLocation,
+  searchNominatimPlaces,
 };

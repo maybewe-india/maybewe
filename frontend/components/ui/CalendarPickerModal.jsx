@@ -56,16 +56,22 @@ export default function CalendarPickerModal({
   visible,
   onClose,
   onSelectRange,
+  onSelect,
   initialDateFrom = '',
+  initialDepartureDate = '',
   initialDateTo = '',
+  initialReturnDate = '',
   activeField = 'departure', // 'departure' | 'return'
   title = 'Select Trip Dates',
 }) {
   const { colors, isDark } = useTheme();
 
+  const startProp = initialDateFrom || initialDepartureDate || '';
+  const endProp = initialDateTo || initialReturnDate || '';
+
   // Internal selection state
-  const [selectedFrom, setSelectedFrom] = useState(initialDateFrom || '');
-  const [selectedTo, setSelectedTo] = useState(initialDateTo || '');
+  const [selectedFrom, setSelectedFrom] = useState(startProp);
+  const [selectedTo, setSelectedTo] = useState(endProp);
 
   // Year/Month view modes: 'calendar' | 'yearMonthPicker'
   const [pickerMode, setPickerMode] = useState('calendar');
@@ -78,12 +84,12 @@ export default function CalendarPickerModal({
   );
 
   const [viewYear, setViewYear] = useState(() => {
-    const parsed = parseIsoDate(initialDateFrom) || parseIsoDate(initialDateTo);
+    const parsed = parseIsoDate(startProp) || parseIsoDate(endProp);
     return parsed ? parsed.year : today.getFullYear();
   });
 
   const [viewMonth, setViewMonth] = useState(() => {
-    const parsed = parseIsoDate(initialDateFrom) || parseIsoDate(initialDateTo);
+    const parsed = parseIsoDate(startProp) || parseIsoDate(endProp);
     return parsed ? parsed.month : today.getMonth();
   });
 
@@ -100,13 +106,11 @@ export default function CalendarPickerModal({
   // Sync state whenever modal opens
   useEffect(() => {
     if (visible) {
-      setSelectedFrom(initialDateFrom || '');
-      setSelectedTo(initialDateTo || '');
+      setSelectedFrom(startProp);
+      setSelectedTo(endProp);
       setPickerMode('calendar');
 
-      const targetIso = activeField === 'return' && initialDateTo
-        ? initialDateTo
-        : initialDateFrom || initialDateTo;
+      const targetIso = activeField === 'return' && endProp ? endProp : startProp || endProp;
 
       const parsed = parseIsoDate(targetIso);
       if (parsed) {
@@ -117,7 +121,7 @@ export default function CalendarPickerModal({
         setViewMonth(today.getMonth());
       }
     }
-  }, [visible, initialDateFrom, initialDateTo, activeField, today]);
+  }, [visible, startProp, endProp, activeField, today]);
 
   // Calendar matrix computation
   const daysInMonth = useMemo(() => {
@@ -177,10 +181,16 @@ export default function CalendarPickerModal({
   };
 
   const handleConfirm = () => {
-    onSelectRange?.({
-      dateFrom: selectedFrom,
-      dateTo: selectedTo || selectedFrom,
-    });
+    const callback = onSelectRange || onSelect;
+    const finalFrom = selectedFrom || todayIso;
+    const finalTo = selectedTo || finalFrom;
+
+    if (callback) {
+      callback({
+        dateFrom: finalFrom,
+        dateTo: finalTo,
+      });
+    }
     onClose?.();
   };
 
@@ -223,120 +233,199 @@ export default function CalendarPickerModal({
       onRequestClose={onClose}
     >
       <View style={styles.modalBackdrop}>
-        <View
-          style={[
-            styles.calendarCard,
-            {
-              backgroundColor: isDark ? colors.modalBg || '#1E1F1E' : '#FFFDFC',
-              borderColor: isDark ? colors.border : '#EDE5DA',
-            },
-          ]}
-        >
+        <View style={styles.calendarCard}>
           {/* Top Header Row */}
-          <View style={[styles.headerRow, { borderBottomColor: isDark ? colors.border : '#EDE5DA' }]}>
+          <View style={styles.headerRow}>
             <View style={styles.headerTitleWrap}>
-              <Ionicons name="calendar" size={18} color="#E7D3B5" style={{ marginRight: 8 }} />
-              <Text style={[styles.modalTitle, { color: isDark ? '#FFFFFF' : '#171817' }]}>
-                {title}
-              </Text>
+              <Ionicons name="calendar-outline" size={20} color="#0084FF" style={{ marginRight: 8 }} />
+              <Text style={styles.modalTitle}>{title}</Text>
             </View>
             <TouchableOpacity
               onPress={onClose}
               hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
               style={styles.closeBtn}
             >
-              <Ionicons name="close" size={22} color={isDark ? '#FFFFFF' : '#171817'} />
+              <Ionicons name="close" size={22} color="#64748B" />
             </TouchableOpacity>
           </View>
 
           {/* Travel Range Summary Banner */}
-          <View style={[styles.rangeSummaryBanner, { backgroundColor: isDark ? 'rgba(255, 255, 255, 0.04)' : '#F5EEE5' }]}>
+          <View style={styles.rangeSummaryBanner}>
             <View style={styles.rangePillBox}>
               <View style={styles.dateBlock}>
                 <Text style={styles.dateBlockLabel}>DEPARTURE</Text>
-                <Text style={[styles.dateBlockValue, { color: isDark ? '#FFFFFF' : '#171817' }]}>
+                <Text style={styles.dateBlockValue}>
                   {selectedFrom ? formatDisplayDate(selectedFrom) : 'Select date'}
                 </Text>
               </View>
 
               <View style={styles.rangeDividerLine}>
-                <Ionicons name="airplane" size={14} color="#E7D3B5" />
+                <Ionicons name="arrow-forward" size={16} color="#0084FF" />
                 {nightsCount > 0 && (
-                  <Text style={styles.nightsBadge}>{nightsCount} {nightsCount === 1 ? 'night' : 'nights'}</Text>
+                  <Text style={styles.nightsBadge}>
+                    {nightsCount} {nightsCount === 1 ? 'day' : 'days'}
+                  </Text>
                 )}
               </View>
 
-              <View style={styles.dateBlock}>
+              <View style={[styles.dateBlock, { alignItems: 'flex-end' }]}>
                 <Text style={styles.dateBlockLabel}>RETURN</Text>
-                <Text style={[styles.dateBlockValue, { color: isDark ? '#FFFFFF' : '#171817' }]}>
-                  {selectedTo ? formatDisplayDate(selectedTo) : (selectedFrom ? 'Tap return date' : '—')}
+                <Text style={styles.dateBlockValue}>
+                  {selectedTo ? formatDisplayDate(selectedTo) : 'Select date'}
                 </Text>
               </View>
             </View>
           </View>
 
-          {/* Month / Year Bar with Direct Jump Tap */}
-          <View style={styles.monthNavBar}>
-            <TouchableOpacity
-              onPress={handlePrevMonth}
-              disabled={pickerMode === 'yearMonthPicker'}
-              style={[styles.chevronBtn, pickerMode === 'yearMonthPicker' && styles.disabledChevron]}
-              activeOpacity={0.7}
-            >
-              <Ionicons name="chevron-back" size={20} color={isDark ? '#FFFFFF' : '#171817'} />
-            </TouchableOpacity>
+          {pickerMode === 'calendar' ? (
+            <>
+              {/* Month/Year Navigation Bar */}
+              <View style={styles.monthNavBar}>
+                <TouchableOpacity
+                  onPress={handlePrevMonth}
+                  style={styles.chevronBtn}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
+                  <Ionicons name="chevron-back" size={20} color="#0F172A" />
+                </TouchableOpacity>
 
-            <TouchableOpacity
-              onPress={() => setPickerMode((m) => (m === 'calendar' ? 'yearMonthPicker' : 'calendar'))}
-              style={[
-                styles.monthYearSelectorBtn,
-                pickerMode === 'yearMonthPicker' && { backgroundColor: '#E7D3B5' },
-              ]}
-              activeOpacity={0.8}
-            >
-              <Text style={[styles.monthYearText, { color: isDark && pickerMode !== 'yearMonthPicker' ? '#FFFFFF' : '#171817' }]}>
-                {MONTH_NAMES[viewMonth]} {viewYear}
-              </Text>
-              <Ionicons
-                name={pickerMode === 'yearMonthPicker' ? 'chevron-up' : 'chevron-down'}
-                size={14}
-                color={isDark && pickerMode !== 'yearMonthPicker' ? '#E7D3B5' : '#171817'}
-                style={{ marginLeft: 6 }}
-              />
-            </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setPickerMode('yearMonthPicker')}
+                  style={styles.monthYearSelectorBtn}
+                  activeOpacity={0.7}
+                >
+                  <Text style={styles.monthYearText}>
+                    {MONTH_NAMES[viewMonth]} {viewYear}
+                  </Text>
+                  <Ionicons name="caret-down" size={12} color="#0084FF" style={{ marginLeft: 6 }} />
+                </TouchableOpacity>
 
-            <TouchableOpacity
-              onPress={handleNextMonth}
-              disabled={pickerMode === 'yearMonthPicker'}
-              style={[styles.chevronBtn, pickerMode === 'yearMonthPicker' && styles.disabledChevron]}
-              activeOpacity={0.7}
-            >
-              <Ionicons name="chevron-forward" size={20} color={isDark ? '#FFFFFF' : '#171817'} />
-            </TouchableOpacity>
-          </View>
+                <TouchableOpacity
+                  onPress={handleNextMonth}
+                  style={styles.chevronBtn}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                >
+                  <Ionicons name="chevron-forward" size={20} color="#0F172A" />
+                </TouchableOpacity>
+              </View>
 
-          {/* Content Area: Either Calendar Grid or Direct Year/Month Picker */}
-          {pickerMode === 'yearMonthPicker' ? (
+              {/* Weekdays Row */}
+              <View style={styles.calendarBody}>
+                <View style={styles.weekdaysRow}>
+                  {WEEKDAYS.map((wd, i) => (
+                    <Text
+                      key={wd}
+                      style={[
+                        styles.weekdayText,
+                        (i === 0 || i === 6) && { color: '#0084FF' },
+                      ]}
+                    >
+                      {wd}
+                    </Text>
+                  ))}
+                </View>
+
+                {/* Days Grid */}
+                <View style={styles.daysGrid}>
+                  {Array.from({ length: firstDayIndex }).map((_, i) => (
+                    <View key={`empty-${i}`} style={styles.dayCellPlaceholder} />
+                  ))}
+
+                  {Array.from({ length: daysInMonth }).map((_, i) => {
+                    const day = i + 1;
+                    const thisIso = toIsoString(viewYear, viewMonth, day);
+                    const isPast = thisIso < todayIso;
+                    const isToday = thisIso === todayIso;
+                    const isStart = thisIso === selectedFrom;
+                    const isEnd = thisIso === selectedTo;
+                    const inRange =
+                      selectedFrom &&
+                      selectedTo &&
+                      thisIso > selectedFrom &&
+                      thisIso < selectedTo;
+
+                    return (
+                      <TouchableOpacity
+                        key={`day-${day}`}
+                        disabled={isPast}
+                        onPress={() => handleDayPress(day)}
+                        activeOpacity={0.7}
+                        style={[
+                          styles.dayCell,
+                          isStart && styles.dayCellStart,
+                          isEnd && styles.dayCellEnd,
+                          inRange && styles.dayCellInRange,
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.dayInnerCircle,
+                            isToday && !isStart && !isEnd && styles.todayInnerCircle,
+                            (isStart || isEnd) && styles.selectedDayCircle,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.dayText,
+                              isPast && styles.pastDayText,
+                              isToday && !isStart && !isEnd && styles.todayText,
+                              (isStart || isEnd) && styles.selectedDayText,
+                              inRange && styles.inRangeDayText,
+                            ]}
+                          >
+                            {day}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {/* Quick Presets */}
+                <View style={styles.quickPresetsRow}>
+                  <TouchableOpacity
+                    onPress={() => handleQuickPreset(2)}
+                    style={styles.presetBtn}
+                  >
+                    <Text style={styles.presetBtnText}>Weekend (2d)</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => handleQuickPreset(4)}
+                    style={styles.presetBtn}
+                  >
+                    <Text style={styles.presetBtnText}>Short Trip (4d)</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => handleQuickPreset(7)}
+                    style={styles.presetBtn}
+                  >
+                    <Text style={styles.presetBtnText}>Week (7d)</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </>
+          ) : (
+            /* Year / Month Quick Picker Mode */
             <View style={styles.yearMonthGridContainer}>
-              <Text style={[styles.pickerSectionHeading, { color: isDark ? '#FFFFFF' : '#171817' }]}>
-                SELECT YEAR
-              </Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.yearScroll}>
+              <Text style={styles.pickerSectionHeading}>SELECT YEAR</Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.yearScroll}
+              >
                 {availableYears.map((yr) => (
                   <TouchableOpacity
                     key={yr}
                     onPress={() => setViewYear(yr)}
                     style={[
                       styles.yearChip,
-                      { borderColor: isDark ? colors.border : '#EDE5DA' },
-                      viewYear === yr && styles.activeYearChip,
+                      yr === viewYear && styles.activeYearChip,
                     ]}
                   >
                     <Text
                       style={[
                         styles.yearChipText,
-                        { color: isDark ? '#FBFAF7' : '#171817' },
-                        viewYear === yr && styles.activeYearChipText,
+                        yr === viewYear && styles.activeYearChipText,
                       ]}
                     >
                       {yr}
@@ -345,147 +434,55 @@ export default function CalendarPickerModal({
                 ))}
               </ScrollView>
 
-              <Text style={[styles.pickerSectionHeading, { color: isDark ? '#FFFFFF' : '#171817', marginTop: 14 }]}>
+              <Text style={[styles.pickerSectionHeading, { marginTop: 14 }]}>
                 SELECT MONTH
               </Text>
               <View style={styles.monthGrid}>
-                {MONTH_SHORT.map((mStr, idx) => (
-                  <TouchableOpacity
-                    key={mStr}
-                    onPress={() => handleJumpYearMonth(viewYear, idx)}
-                    style={[
-                      styles.monthGridCell,
-                      { borderColor: isDark ? colors.border : '#EDE5DA' },
-                      viewMonth === idx && styles.activeMonthCell,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.monthCellText,
-                        { color: isDark ? '#FBFAF7' : '#171817' },
-                        viewMonth === idx && styles.activeMonthCellText,
-                      ]}
-                    >
-                      {mStr}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-          ) : (
-            <View style={styles.calendarBody}>
-              {/* Day of week headers */}
-              <View style={styles.weekdaysRow}>
-                {WEEKDAYS.map((wd, i) => (
-                  <Text key={i} style={[styles.weekdayText, { color: isDark ? 'rgba(255, 255, 255, 0.5)' : '#77766F' }]}>
-                    {wd}
-                  </Text>
-                ))}
-              </View>
-
-              {/* Day grid */}
-              <View style={styles.daysGrid}>
-                {/* Empty filler cells before first day of month */}
-                {Array.from({ length: firstDayIndex }).map((_, i) => (
-                  <View key={`empty-${i}`} style={styles.dayCellPlaceholder} />
-                ))}
-
-                {/* Actual day cells */}
-                {Array.from({ length: daysInMonth }).map((_, i) => {
-                  const dayNum = i + 1;
-                  const dayIso = toIsoString(viewYear, viewMonth, dayNum);
-                  const isPast = dayIso < todayIso;
-                  const isToday = dayIso === todayIso;
-                  const isStart = dayIso === selectedFrom;
-                  const isEnd = dayIso === selectedTo;
-                  const isInRange =
-                    selectedFrom &&
-                    selectedTo &&
-                    dayIso > selectedFrom &&
-                    dayIso < selectedTo;
-
+                {MONTH_SHORT.map((mName, mIdx) => {
+                  const isActive = mIdx === viewMonth;
                   return (
                     <TouchableOpacity
-                      key={`day-${dayNum}`}
-                      onPress={() => handleDayPress(dayNum)}
-                      disabled={isPast}
-                      activeOpacity={0.7}
+                      key={mName}
+                      onPress={() => handleJumpYearMonth(viewYear, mIdx)}
                       style={[
-                        styles.dayCell,
-                        isInRange && styles.dayCellInRange,
-                        isStart && styles.dayCellStart,
-                        isEnd && styles.dayCellEnd,
+                        styles.monthGridCell,
+                        isActive && styles.activeMonthCell,
                       ]}
                     >
-                      <View
+                      <Text
                         style={[
-                          styles.dayInnerCircle,
-                          isToday && !isStart && !isEnd && styles.todayInnerCircle,
-                          (isStart || isEnd) && styles.selectedDayCircle,
+                          styles.monthCellText,
+                          isActive && styles.activeMonthCellText,
                         ]}
                       >
-                        <Text
-                          style={[
-                            styles.dayText,
-                            { color: isDark ? '#FFFFFF' : '#171817' },
-                            isPast && styles.pastDayText,
-                            isToday && !isStart && !isEnd && styles.todayText,
-                            (isStart || isEnd) && styles.selectedDayText,
-                            isInRange && styles.inRangeDayText,
-                          ]}
-                        >
-                          {dayNum}
-                        </Text>
-                      </View>
+                        {mName}
+                      </Text>
                     </TouchableOpacity>
                   );
                 })}
               </View>
-
-              {/* Quick Preset Buttons */}
-              <View style={styles.quickPresetsRow}>
-                <TouchableOpacity
-                  onPress={() => handleQuickPreset(3)}
-                  style={[styles.presetBtn, { backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : '#F5EEE5' }]}
-                >
-                  <Text style={[styles.presetBtnText, { color: isDark ? '#FFFFFF' : '#171817' }]}>Weekend (3d)</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => handleQuickPreset(7)}
-                  style={[styles.presetBtn, { backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : '#F5EEE5' }]}
-                >
-                  <Text style={[styles.presetBtnText, { color: isDark ? '#FFFFFF' : '#171817' }]}>1 Week (7d)</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => handleQuickPreset(14)}
-                  style={[styles.presetBtn, { backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : '#F5EEE5' }]}
-                >
-                  <Text style={[styles.presetBtnText, { color: isDark ? '#FFFFFF' : '#171817' }]}>2 Weeks (14d)</Text>
-                </TouchableOpacity>
-              </View>
             </View>
           )}
 
-          {/* Bottom Actions Bar */}
-          <View style={[styles.footerRow, { borderTopColor: isDark ? colors.border : '#EDE5DA' }]}>
-            <TouchableOpacity onPress={handleClear} style={styles.clearBtn} activeOpacity={0.7}>
-              <Text style={styles.clearBtnText}>Clear</Text>
+          {/* Footer Action Buttons */}
+          <View style={styles.footerRow}>
+            <TouchableOpacity onPress={handleClear} style={styles.clearBtn}>
+              <Text style={styles.clearBtnText}>Clear Dates</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
               onPress={handleConfirm}
-              disabled={!selectedFrom}
-              style={[
-                styles.applyBtn,
-                !selectedFrom && styles.applyBtnDisabled,
-              ]}
+              style={[styles.applyBtn, !selectedFrom && styles.applyBtnDisabled]}
               activeOpacity={0.85}
+              disabled={!selectedFrom}
             >
               <LinearGradient
-                colors={selectedFrom ? ['#171817', '#2A2B2A'] : ['#A0A09B', '#A0A09B']}
+                colors={['#0084FF', '#0070E0']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
                 style={styles.applyBtnGradient}
               >
-                <Ionicons name="checkmark-sharp" size={16} color="#FBFAF7" style={{ marginRight: 6 }} />
+                <Ionicons name="checkmark-circle-outline" size={17} color="#FFFFFF" style={{ marginRight: 6 }} />
                 <Text style={styles.applyBtnText}>Apply Dates</Text>
               </LinearGradient>
             </TouchableOpacity>
@@ -496,24 +493,36 @@ export default function CalendarPickerModal({
   );
 }
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const CARD_WIDTH = Math.min(SCREEN_WIDTH - 32, 420);
-const DAY_SIZE = Math.floor((CARD_WIDTH - 44) / 7);
+const { width: SCREEN_W } = Dimensions.get('window');
+const CARD_WIDTH = Math.min(SCREEN_W - 32, 380);
+const DAY_SIZE = Math.floor((CARD_WIDTH - 28) / 7);
 
 const styles = StyleSheet.create({
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.65)',
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 16,
   },
   calendarCard: {
     width: CARD_WIDTH,
-    borderRadius: RADII.xxl,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 24,
     borderWidth: 1,
+    borderColor: '#E2E8F0',
     overflow: 'hidden',
-    ...SHADOWS.card,
+    ...Platform.select({
+      ios: {
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 8 },
+        shadowOpacity: 0.12,
+        shadowRadius: 16,
+      },
+      android: {
+        elevation: 8,
+      },
+    }),
   },
   headerRow: {
     flexDirection: 'row',
@@ -522,15 +531,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingVertical: 14,
     borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
   },
   headerTitleWrap: {
     flexDirection: 'row',
     alignItems: 'center',
   },
   modalTitle: {
-    fontFamily: FONTS.extraBold,
     fontSize: 16,
     fontWeight: '800',
+    color: '#0F172A',
     letterSpacing: -0.2,
   },
   closeBtn: {
@@ -539,6 +549,9 @@ const styles = StyleSheet.create({
   rangeSummaryBanner: {
     paddingHorizontal: 16,
     paddingVertical: 12,
+    backgroundColor: '#F0F9FF',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E0F2FE',
   },
   rangePillBox: {
     flexDirection: 'row',
@@ -549,26 +562,25 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   dateBlockLabel: {
-    fontFamily: FONTS.bold,
     fontSize: 10,
     fontWeight: '700',
-    color: '#E7D3B5',
+    color: '#0084FF',
     letterSpacing: 0.5,
     marginBottom: 2,
   },
   dateBlockValue: {
-    fontFamily: FONTS.semiBold,
     fontSize: 13,
-    fontWeight: '600',
+    fontWeight: '700',
+    color: '#0F172A',
   },
   rangeDividerLine: {
     alignItems: 'center',
     paddingHorizontal: 8,
   },
   nightsBadge: {
-    fontFamily: FONTS.medium,
     fontSize: 10,
-    color: '#77766F',
+    fontWeight: '600',
+    color: '#64748B',
     marginTop: 2,
   },
   monthNavBar: {
@@ -584,21 +596,20 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  disabledChevron: {
-    opacity: 0.25,
+    backgroundColor: '#F8FAFC',
   },
   monthYearSelectorBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 14,
     paddingVertical: 6,
-    borderRadius: RADII.full,
+    borderRadius: 16,
+    backgroundColor: '#F8FAFC',
   },
   monthYearText: {
-    fontFamily: FONTS.bold,
     fontSize: 15,
     fontWeight: '700',
+    color: '#0F172A',
     letterSpacing: -0.2,
   },
   calendarBody: {
@@ -612,9 +623,9 @@ const styles = StyleSheet.create({
   weekdayText: {
     width: DAY_SIZE,
     textAlign: 'center',
-    fontFamily: FONTS.bold,
     fontSize: 12,
     fontWeight: '700',
+    color: '#64748B',
   },
   daysGrid: {
     flexDirection: 'row',
@@ -632,17 +643,17 @@ const styles = StyleSheet.create({
     marginVertical: 2,
   },
   dayCellStart: {
-    backgroundColor: '#E7D3B5',
+    backgroundColor: '#0084FF',
     borderTopLeftRadius: DAY_SIZE / 2,
     borderBottomLeftRadius: DAY_SIZE / 2,
   },
   dayCellEnd: {
-    backgroundColor: '#E7D3B5',
+    backgroundColor: '#0084FF',
     borderTopRightRadius: DAY_SIZE / 2,
     borderBottomRightRadius: DAY_SIZE / 2,
   },
   dayCellInRange: {
-    backgroundColor: 'rgba(231, 211, 181, 0.45)',
+    backgroundColor: '#E0F2FE',
   },
   dayInnerCircle: {
     width: DAY_SIZE - 4,
@@ -653,30 +664,30 @@ const styles = StyleSheet.create({
   },
   todayInnerCircle: {
     borderWidth: 1.5,
-    borderColor: '#E7D3B5',
+    borderColor: '#0084FF',
   },
   selectedDayCircle: {
-    backgroundColor: '#171817',
+    backgroundColor: '#0084FF',
   },
   dayText: {
-    fontFamily: FONTS.medium,
     fontSize: 13,
-    fontWeight: '500',
+    fontWeight: '600',
+    color: '#1E293B',
   },
   pastDayText: {
-    color: '#B5B3AC',
-    opacity: 0.4,
+    color: '#CBD5E1',
+    fontWeight: '400',
   },
   todayText: {
-    color: '#171817',
-    fontWeight: '700',
+    color: '#0084FF',
+    fontWeight: '800',
   },
   selectedDayText: {
-    color: '#171817',
+    color: '#FFFFFF',
     fontWeight: '800',
   },
   inRangeDayText: {
-    color: '#171817',
+    color: '#0369A1',
     fontWeight: '700',
   },
   quickPresetsRow: {
@@ -689,21 +700,22 @@ const styles = StyleSheet.create({
   presetBtn: {
     paddingVertical: 5,
     paddingHorizontal: 10,
-    borderRadius: RADII.full,
+    borderRadius: 14,
+    backgroundColor: '#F1F5F9',
   },
   presetBtnText: {
-    fontFamily: FONTS.semiBold,
     fontSize: 11,
     fontWeight: '600',
+    color: '#475569',
   },
   yearMonthGridContainer: {
     paddingHorizontal: 16,
     paddingVertical: 12,
   },
   pickerSectionHeading: {
-    fontFamily: FONTS.bold,
     fontSize: 11,
     fontWeight: '700',
+    color: '#64748B',
     letterSpacing: 0.6,
     marginBottom: 8,
   },
@@ -714,20 +726,22 @@ const styles = StyleSheet.create({
   yearChip: {
     paddingVertical: 6,
     paddingHorizontal: 14,
-    borderRadius: RADII.full,
+    borderRadius: 16,
     borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#FFFFFF',
   },
   activeYearChip: {
-    backgroundColor: '#171817',
-    borderColor: '#171817',
+    backgroundColor: '#0084FF',
+    borderColor: '#0084FF',
   },
   yearChipText: {
-    fontFamily: FONTS.semiBold,
     fontSize: 13,
     fontWeight: '600',
+    color: '#334155',
   },
   activeYearChipText: {
-    color: '#FBFAF7',
+    color: '#FFFFFF',
   },
   monthGrid: {
     flexDirection: 'row',
@@ -739,20 +753,22 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: RADII.md,
+    borderRadius: 12,
     borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#FFFFFF',
   },
   activeMonthCell: {
-    backgroundColor: '#171817',
-    borderColor: '#171817',
+    backgroundColor: '#0084FF',
+    borderColor: '#0084FF',
   },
   monthCellText: {
-    fontFamily: FONTS.bold,
     fontSize: 13,
     fontWeight: '700',
+    color: '#334155',
   },
   activeMonthCellText: {
-    color: '#FBFAF7',
+    color: '#FFFFFF',
   },
   footerRow: {
     flexDirection: 'row',
@@ -761,21 +777,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingVertical: 12,
     borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
   },
   clearBtn: {
     paddingVertical: 8,
     paddingHorizontal: 12,
   },
   clearBtnText: {
-    fontFamily: FONTS.semiBold,
     fontSize: 13,
     fontWeight: '600',
-    color: '#77766F',
+    color: '#64748B',
   },
   applyBtn: {
-    borderRadius: RADII.full,
+    borderRadius: 20,
     overflow: 'hidden',
-    ...SHADOWS.soft,
   },
   applyBtnDisabled: {
     opacity: 0.5,
@@ -787,10 +802,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
   },
   applyBtnText: {
-    fontFamily: FONTS.bold,
     fontSize: 14,
     fontWeight: '700',
-    color: '#FBFAF7',
+    color: '#FFFFFF',
     letterSpacing: -0.2,
   },
 });

@@ -1,798 +1,528 @@
+// ============================================================================
+// MAYBEWE MAP SCREEN (app/(tabs)/discovery.jsx)
+// Zero TypeScript, Pure JavaScript/JSX
+// Full implementation of Approved Map Design Reference
+// ============================================================================
+
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  ScrollView,
-  RefreshControl,
   TouchableOpacity,
-  Modal,
+  Image,
+  Dimensions,
+  Platform,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { COLORS, RADII, SHADOWS, FONTS, PALETTE } from '../../lib/theme';
-import { useTheme } from '../../lib/themeContext';
-import GradientHeader from '../../components/ui/GradientHeader';
-import InputField from '../../components/ui/InputField';
-import PrimaryButton from '../../components/ui/PrimaryButton';
-import FilterChip from '../../components/ui/FilterChip';
-import SkeletonCard from '../../components/ui/SkeletonCard';
-import EmptyState from '../../components/ui/EmptyState';
-import DiscoveryCard from '../../components/DiscoveryCard';
-import SafetyReportModal from '../../components/SafetyReportModal';
-import { useAuth } from '../../lib/authContext';
-import { discoverTravelers } from '../../lib/discovery';
-import { sendConnectionRequest } from '../../lib/matches';
-import CinematicDestinationZoom from '../../components/CinematicDestinationZoom';
-import CinematicSearchModal from '../../components/CinematicSearchModal';
-import StaggeredCardWrapper from '../../components/StaggeredCardWrapper';
-import PlaceDiscoveryView from '../../components/PlaceDiscoveryView';
-import PlaceDetailModal from '../../components/PlaceDetailModal';
-import AddToTripModal from '../../components/AddToTripModal';
+import * as Location from 'expo-location';
 
-const FILTER_STYLES = ['All', 'Culture', 'Food', 'Adventure', 'Photography', 'Nature', 'Wellness', 'Backpacking', 'Luxury', 'Beach', 'Nightlife'];
-const GENDERS = ['All', 'Female', 'Male', 'Non-binary'];
+import { COLORS, RADII, SHADOWS } from '../../lib/theme.js';
+import { useAuth } from '../../lib/authContext.jsx';
+import { useTheme } from '../../lib/themeContext.jsx';
+import {
+  fetchNearbyPeople,
+  fetchNearbyHangouts,
+  searchRealPlaces,
+} from '../../lib/mapService.js';
+import { resolveCoordinates } from '../../lib/weatherService.js';
+
+import InteractiveMapView from '../../components/map/InteractiveMapView.jsx';
+import MapSearchBar from '../../components/map/MapSearchBar.jsx';
+import MapFilterPills from '../../components/map/MapFilterPills.jsx';
+import MapSummaryCard from '../../components/map/MapSummaryCard.jsx';
+import UserProfileBottomSheet from '../../components/map/UserProfileBottomSheet.jsx';
+import HangoutDetailBottomSheet from '../../components/map/HangoutDetailBottomSheet.jsx';
+
+const MAYBEWE_LOGO = require('../../assets/images/maybewe_horizontal_logo.png');
+
+// Default initial location: Bengaluru
+const DEFAULT_CENTER = { latitude: 12.9716, longitude: 77.5946, city: 'Bengaluru' };
 
 export default function DiscoveryScreen() {
   const router = useRouter();
   const params = useLocalSearchParams();
   const insets = useSafeAreaInsets();
-  const { profile, user } = useAuth();
-  const { colors, isDark } = useTheme();
+  const { user, profile } = useAuth();
+  const { colors } = useTheme();
 
-  const [travelers, setTravelers] = useState([]);
+  // Map Viewport state
+  const [centerCoords, setCenterCoords] = useState(DEFAULT_CENTER);
+  const [userLocation, setUserLocation] = useState(DEFAULT_CENTER);
+  const [selectedDestination, setSelectedDestination] = useState(null);
+
+  // Filters state
+  const [showPeople, setShowPeople] = useState(true);
+  const [showHangouts, setShowHangouts] = useState(true);
+
+  // Data state
+  const [people, setPeople] = useState([]);
+  const [hangouts, setHangouts] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
 
-  // Search & Filters
-  const [searchDestination, setSearchDestination] = useState(params?.destination || '');
-  const [filterModalVisible, setFilterModalVisible] = useState(false);
-  const [selectedStyle, setSelectedStyle] = useState(params?.style || 'All');
-  const [selectedGender, setSelectedGender] = useState('All');
-  const [minAge, setMinAge] = useState(18);
-  const [maxAge, setMaxAge] = useState(60);
-  const [onlyVerified, setOnlyVerified] = useState(false);
+  // Bottom Sheets state
+  const [selectedPerson, setSelectedPerson] = useState(null);
+  const [selectedHangout, setSelectedHangout] = useState(null);
 
-  // Discovery Mode: 'travelers' | 'places'
-  const [discoveryMode, setDiscoveryMode] = useState(params?.mode === 'places' ? 'places' : 'travelers');
-  const [activePlaceDetail, setActivePlaceDetail] = useState(null);
-  const [addToTripTargetPlace, setAddToTripTargetPlace] = useState(null);
-
-  // Cinematic Destination Search Transition
-  const [cinematicZoomVisible, setCinematicZoomVisible] = useState(false);
-  const [searchModalVisible, setSearchModalVisible] = useState(false);
-  const [activeCinematicDestination, setActiveCinematicDestination] = useState(params?.destination || 'Goa');
-  const lastHandledZoomTransitionRef = useRef(null);
-
-  // Toast Banner
-  const [toastMessage, setToastMessage] = useState(null);
-
-  // Safety Report Modal
-  const [reportModalVisible, setReportModalVisible] = useState(false);
-  const [reportingTraveler, setReportingTraveler] = useState(null);
-
-  // Synchronize route parameters whenever user searches or selects a destination from Home or another screen
+  // 1. Resolve Device Foreground GPS on mount
   useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status === 'granted') {
+          const loc = await Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.Balanced,
+          });
+          if (mounted && loc?.coords) {
+            const resolvedCoords = {
+              latitude: loc.coords.latitude,
+              longitude: loc.coords.longitude,
+              city: profile?.city || 'My Location',
+            };
+            setUserLocation(resolvedCoords);
+            // Only override center if no destination parameter is passed
+            if (!params?.destination && !params?.lat) {
+              setCenterCoords(resolvedCoords);
+            }
+          }
+        }
+      } catch (e) {
+        // Fall back gracefully to user profile location or default city
+      }
+    })();
+
+    return () => {
+      mounted = false;
+    };
+  }, [profile?.city]);
+
+  // 2. Center on route param destination if passed (from post destination click)
+  useEffect(() => {
+    if (params?.lat && params?.lng) {
+      const lat = parseFloat(params.lat);
+      const lng = parseFloat(params.lng);
+      if (!isNaN(lat) && !isNaN(lng)) {
+        const destObj = {
+          latitude: lat,
+          longitude: lng,
+          name: String(params.name || params.destination || 'Destination'),
+          address: String(params.address || ''),
+        };
+        setSelectedDestination(destObj);
+        setCenterCoords(destObj);
+        return;
+      }
+    }
+
     if (params?.destination) {
       const dest = String(params.destination).trim();
       if (dest) {
-        setSearchDestination(dest);
-        setActiveCinematicDestination(dest);
-
-        // Only open cinematic full-screen zoom if explicitly requested via openZoom === 'true'
-        // and strictly once per navigation trigger
-        const transitionKey = `${dest}_${params?.t || 'direct'}`;
-        if (params?.openZoom === 'true' && lastHandledZoomTransitionRef.current !== transitionKey) {
-          lastHandledZoomTransitionRef.current = transitionKey;
-          setCinematicZoomVisible(true);
-        }
+        resolveCoordinates(dest).then((coords) => {
+          if (coords?.latitude && coords?.longitude) {
+            const destObj = {
+              latitude: coords.latitude,
+              longitude: coords.longitude,
+              name: coords.name || dest,
+            };
+            setSelectedDestination(destObj);
+            setCenterCoords(destObj);
+          }
+        }).catch(() => {});
       }
     }
-    if (params?.style && params.style !== 'All') {
-      setSelectedStyle(String(params.style));
-    }
-  }, [params?.destination, params?.style, params?.t, params?.openZoom]);
+  }, [params?.lat, params?.lng, params?.destination, params?.name, params?.address]);
 
-  const fetchTravelers = useCallback(async () => {
+  // 3. Fetch Real Nearby People and Hangouts
+  const loadMapData = useCallback(async () => {
+    setLoading(true);
     try {
-      const results = await discoverTravelers({
-        userId: user?.id,
-        destination: searchDestination,
-        gender: selectedGender,
-        travelStyle: selectedStyle,
-        minAge,
-        maxAge,
-        userStyles: profile?.travel_styles || ['Culture', 'Food', 'Photography'],
-      });
+      const [peopleList, hangoutsList] = await Promise.all([
+        fetchNearbyPeople({
+          currentUserId: user?.id,
+          userCoords: centerCoords,
+          radiusKm: 150,
+        }),
+        fetchNearbyHangouts({
+          userCoords: centerCoords,
+          radiusKm: 150,
+        }),
+      ]);
 
-      let filtered = results;
-      if (onlyVerified) {
-        filtered = filtered.filter((t) => t.verification_status === 'verified');
-      }
-
-      setTravelers(filtered);
+      setPeople(peopleList);
+      setHangouts(hangoutsList);
     } catch (err) {
-      console.warn('Discovery fetch error:', err);
+      console.warn('[DiscoveryScreen] Error loading map data:', err);
     } finally {
       setLoading(false);
-      setRefreshing(false);
     }
-  }, [user?.id, searchDestination, selectedGender, selectedStyle, minAge, maxAge, onlyVerified, profile?.travel_styles]);
+  }, [user?.id, centerCoords]);
 
   useEffect(() => {
-    fetchTravelers();
-  }, [fetchTravelers]);
+    loadMapData();
+  }, [loadMapData]);
 
-  const onRefresh = () => {
-    setRefreshing(true);
-    fetchTravelers();
+  // Handle Search Result Selection
+  const handleSelectPlace = (place) => {
+    if (place?.latitude && place?.longitude) {
+      setCenterCoords({
+        latitude: place.latitude,
+        longitude: place.longitude,
+        city: place.name,
+      });
+    }
   };
 
-  const showToast = (msg) => {
-    setToastMessage(msg);
-    setTimeout(() => {
-      setToastMessage(null);
-    }, 3500);
-  };
-
-  const handleConnect = async (traveler) => {
-    const res = await sendConnectionRequest({
-      currentUserId: user?.id,
-      targetUser: traveler,
-      tripId: traveler.trip_id,
-      note: `Hi ${traveler.name}! I noticed our travel plans to ${traveler.destination} overlap. Let's connect!`,
-      senderName: profile?.name || user?.user_metadata?.name || 'A fellow traveler',
+  // Handle Message User action from Profile sheet
+  const handleMessageUser = (targetUser) => {
+    setSelectedPerson(null);
+    if (!targetUser?.id) return;
+    // Check if match/chat exists or route to chat with user parameter
+    router.push({
+      pathname: `/chat/${targetUser.id}`,
+      params: {
+        userName: targetUser.name,
+        userAvatar: targetUser.avatar_url || '',
+      },
     });
-
-    if (res?.success) {
-      showToast(`Connection request sent to ${traveler.name}! ✈️`);
-      setTravelers((prev) => prev.filter((t) => t.id !== traveler.id));
-    } else if (res?.isVerificationRequired) {
-      Alert.alert(
-        'Identity Verification Required 🛡️',
-        res.error || 'To connect with fellow travelers, identity verification is required.',
-        [
-          { text: 'Later', style: 'cancel' },
-          { text: 'Verify Identity', onPress: () => router.push('/(auth)/verification') },
-        ]
-      );
-    } else {
-      Alert.alert('Connection Request Failed', res?.error || 'Could not send connection request.');
-    }
-  };
-
-  const handlePass = (traveler) => {
-    setTravelers((prev) => prev.filter((t) => t.id !== traveler.id));
-    showToast(`Passed on ${traveler.name}`);
-  };
-
-  const handleOpenReport = (traveler) => {
-    setReportingTraveler(traveler);
-    setReportModalVisible(true);
-  };
-
-  const handleUserBlocked = (blockedId) => {
-    setTravelers((prev) => prev.filter((t) => t.id !== blockedId));
-    showToast('Traveler blocked and removed from discovery.');
-  };
-
-  const resetFilters = () => {
-    setSelectedStyle('All');
-    setSelectedGender('All');
-    setMinAge(18);
-    setMaxAge(60);
-    setOnlyVerified(false);
-    setSearchDestination('');
-  };
-
-  const handleStartCinematicJourney = (destinationName) => {
-    if (!destinationName) return;
-    setActiveCinematicDestination(destinationName);
-    setSearchModalVisible(false);
-    setCinematicZoomVisible(true);
-  };
-
-  const handleCinematicArrivalComplete = (destinationName) => {
-    setCinematicZoomVisible(false);
-    if (destinationName) {
-      setSearchDestination(destinationName);
-    }
-    try {
-      router.setParams({ openZoom: undefined });
-    } catch {}
-    showToast(`Arrived in ${destinationName || 'destination'}! Finding compatible travel partners. ✈️`);
-  };
-
-  const handleCinematicClose = (destinationName) => {
-    setCinematicZoomVisible(false);
-    if (destinationName) {
-      setSearchDestination(destinationName);
-    }
-    try {
-      router.setParams({ openZoom: undefined });
-    } catch {}
   };
 
   return (
-    <View style={[styles.root, { backgroundColor: colors.background }]}>
-      <View style={styles.container}>
-        {/* Toast Notification */}
-        {toastMessage && (
-          <View style={[styles.toastBanner, { top: insets.top + 16, backgroundColor: colors.cardBg, borderColor: colors.border }]}>
-            <Ionicons name="sparkles" size={16} color={colors.primary} style={{ marginRight: 8 }} />
-            <Text style={[styles.toastText, { color: colors.textPrimary }]}>{toastMessage}</Text>
+    <View style={styles.container}>
+      {/* Interactive Map Canvas (Full screen background) */}
+      <InteractiveMapView
+        centerCoords={centerCoords}
+        userLocation={userLocation}
+        people={people}
+        hangouts={hangouts}
+        showPeople={showPeople}
+        showHangouts={showHangouts}
+        selectedDestination={selectedDestination}
+        onSelectPerson={(person) => setSelectedPerson(person)}
+        onSelectHangout={(hangout) => setSelectedHangout(hangout)}
+        onCenterChange={setCenterCoords}
+        style={StyleSheet.absoluteFillObject}
+      />
+
+      {/* Top Floating Controls & Branding Container */}
+      <View style={[styles.topHeaderWrapper, { paddingTop: insets.top + 6 }]} pointerEvents="box-none">
+        {/* Soft scenic header gradient backdrop */}
+        <LinearGradient
+          colors={['rgba(224, 242, 254, 0.95)', 'rgba(240, 249, 255, 0.85)', 'rgba(255, 255, 255, 0)']}
+          style={styles.headerGradientBg}
+          pointerEvents="none"
+        />
+
+        {/* Branding & Profile Header Row */}
+        <View style={styles.brandingRow}>
+          {/* Left: User Profile Avatar */}
+          <TouchableOpacity
+            style={styles.headerAvatarBtn}
+            onPress={() => router.push('/(tabs)/profile')}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="My Profile"
+          >
+            {profile?.avatar_url || user?.avatar_url ? (
+              <Image
+                source={{ uri: profile?.avatar_url || user?.avatar_url }}
+                style={styles.headerAvatarImg}
+              />
+            ) : (
+              <View style={styles.headerAvatarFallback}>
+                <Text style={styles.headerAvatarInitial}>
+                  {(profile?.name || user?.email || 'M').charAt(0).toUpperCase()}
+                </Text>
+              </View>
+            )}
+          </TouchableOpacity>
+
+          {/* Center: MaybeWe Cursive Brand Logo */}
+          <View style={styles.logoCenterWrap}>
+            <Image
+              source={MAYBEWE_LOGO}
+              style={styles.brandLogoImg}
+              resizeMode="contain"
+            />
+          </View>
+
+          {/* Right: Notification Bell & Settings Gear */}
+          <View style={styles.headerActionsRight}>
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              onPress={() => {
+                // Open notifications modal or inbox
+                router.push('/(tabs)/matches');
+              }}
+              activeOpacity={0.8}
+              accessibilityLabel="Notifications"
+            >
+              <Ionicons name="notifications-outline" size={21} color="#1E293B" />
+              <View style={styles.notificationDot} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              onPress={() => router.push('/settings')}
+              activeOpacity={0.8}
+              accessibilityLabel="Settings"
+            >
+              <Ionicons name="settings-outline" size={21} color="#1E293B" />
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* Search Bar Container */}
+        <View style={styles.searchBarRow}>
+          <MapSearchBar
+            onSelectPlace={handleSelectPlace}
+            onCurrentLocationPress={() => setCenterCoords(userLocation)}
+          />
+        </View>
+
+        {/* Filter Pills Row: People & Hangouts */}
+        <View style={styles.filtersRow}>
+          <MapFilterPills
+            showPeople={showPeople}
+            showHangouts={showHangouts}
+            onTogglePeople={() => setShowPeople(!showPeople)}
+            onToggleHangouts={() => setShowHangouts(!showHangouts)}
+          />
+        </View>
+
+        {/* Selected Destination Focus Banner */}
+        {selectedDestination && (
+          <View style={styles.destinationFocusBanner}>
+            <View style={styles.destinationFocusLeft}>
+              <Ionicons name="location" size={15} color="#0A84FF" style={{ marginRight: 6 }} />
+              <Text style={styles.destinationFocusText} numberOfLines={1}>
+                {selectedDestination.name || 'Selected Location'}
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => setSelectedDestination(null)}
+              style={styles.clearDestinationFocusBtn}
+              accessibilityLabel="Clear destination pin"
+            >
+              <Ionicons name="close-circle" size={18} color="#94A3B8" />
+            </TouchableOpacity>
           </View>
         )}
+      </View>
 
-        <ScrollView
-          contentContainerStyle={[
-            styles.scrollBody,
-            { paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 24) + 160 },
-          ]}
-          showsVerticalScrollIndicator={false}
-          refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />
-          }
-        >
-          {/* Top Header - Transparent background */}
-          <GradientHeader
-            title="Find your travel people."
-            subtitle="Plans that overlap. Vibes that connect."
-            rightIcon="options-outline"
-            rightAction={() => setFilterModalVisible(true)}
-            transparent={true}
-            style={styles.headerInsideScroll}
-          />
+      {/* Bottom Floating Summary Card */}
+      <View
+        style={[
+          styles.bottomSummaryWrapper,
+          { bottom: Math.max(insets.bottom, 16) + 70 }, // Positioned nicely above CustomTabBar
+        ]}
+        pointerEvents="box-none"
+      >
+        <MapSummaryCard
+          peopleCount={people.length}
+          hangoutsCount={hangouts.length}
+          onPressPeople={() => {
+            setShowPeople(true);
+            if (people.length > 0) {
+              setCenterCoords({
+                latitude: people[0].latitude,
+                longitude: people[0].longitude,
+                city: people[0].name,
+              });
+            } else {
+              Alert.alert('Nearby People', 'No discoverable travelers are currently active nearby.');
+            }
+          }}
+          onPressHangouts={() => {
+            setShowHangouts(true);
+            if (hangouts.length > 0) {
+              setCenterCoords({
+                latitude: hangouts[0].latitude,
+                longitude: hangouts[0].longitude,
+                city: hangouts[0].destination,
+              });
+            } else {
+              Alert.alert('Nearby Hangouts', 'No active published hangouts are available nearby right now.');
+            }
+          }}
+        />
+      </View>
 
-          {/* Search Launcher Bar */}
-          <View style={styles.searchBarContainer}>
-            <TouchableOpacity
-              style={styles.searchLauncherBtn}
-              onPress={() => setSearchModalVisible(true)}
-              activeOpacity={0.85}
-              accessibilityRole="button"
-              accessibilityLabel="Search destination or district"
-            >
-              <View
-                style={[
-                  styles.searchLauncherContent,
-                  {
-                    backgroundColor: '#FFFFFF',
-                    borderColor: '#EDE5DA',
-                  },
-                ]}
-              >
-                <Ionicons
-                  name="search-outline"
-                  size={18}
-                  color={colors.textMuted}
-                  style={styles.searchLauncherIcon}
-                />
-                <Text
-                  style={[
-                    styles.searchLauncherText,
-                    {
-                      color: searchDestination ? colors.textPrimary : colors.textDisabled,
-                    },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {searchDestination || 'Search destination or district (Goa, Guntur, Wayanad)...'}
-                </Text>
-                {searchDestination ? (
-                  <TouchableOpacity
-                    onPress={(e) => {
-                      e.stopPropagation();
-                      setSearchDestination('');
-                    }}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    style={styles.searchLauncherClear}
-                  >
-                    <Ionicons name="close-circle" size={18} color={colors.primary} />
-                  </TouchableOpacity>
-                ) : null}
-              </View>
-            </TouchableOpacity>
-
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chipsScroll}
-            >
-              {FILTER_STYLES.map((style) => (
-                <FilterChip
-                  key={style}
-                  label={style}
-                  size="small"
-                  selected={selectedStyle === style}
-                  onPress={() => setSelectedStyle(style)}
-                />
-              ))}
-            </ScrollView>
-          </View>
-
-          {/* Mode Switcher: Companions vs Places & Experiences */}
-          <View style={[styles.modeSegmentWrapper, { backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : '#F1EEE6', borderColor: colors.border }]}>
-            <TouchableOpacity
-              style={[
-                styles.modeSegmentBtn,
-                discoveryMode === 'travelers' && [styles.modeSegmentBtnActive, { backgroundColor: '#171817' }],
-              ]}
-              onPress={() => setDiscoveryMode('travelers')}
-              activeOpacity={0.8}
-            >
-              <Ionicons
-                name="people-outline"
-                size={14}
-                color={discoveryMode === 'travelers' ? '#B99A5E' : colors.textSecondary}
-                style={{ marginRight: 6 }}
-              />
-              <Text
-                style={[
-                  styles.modeSegmentBtnText,
-                  { color: discoveryMode === 'travelers' ? '#FBFAF7' : colors.textSecondary },
-                  discoveryMode === 'travelers' && styles.modeSegmentBtnTextActive,
-                ]}
-              >
-                Companions
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.modeSegmentBtn,
-                discoveryMode === 'places' && [styles.modeSegmentBtnActive, { backgroundColor: '#171817' }],
-              ]}
-              onPress={() => setDiscoveryMode('places')}
-              activeOpacity={0.8}
-            >
-              <Ionicons
-                name="compass-outline"
-                size={14}
-                color={discoveryMode === 'places' ? '#B99A5E' : colors.textSecondary}
-                style={{ marginRight: 6 }}
-              />
-              <Text
-                style={[
-                  styles.modeSegmentBtnText,
-                  { color: discoveryMode === 'places' ? '#FBFAF7' : colors.textSecondary },
-                  discoveryMode === 'places' && styles.modeSegmentBtnTextActive,
-                ]}
-              >
-                Places & Spots
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          {discoveryMode === 'places' ? (
-            <PlaceDiscoveryView
-              searchDestination={searchDestination}
-              onSelectPlace={(p) => setActivePlaceDetail(p)}
-              onAddToTrip={(p) => setAddToTripTargetPlace(p)}
-            />
-          ) : (
-            <>
-              {/* Feed Header */}
-              <View style={styles.feedHeaderRow}>
-                <View>
-                  <Text style={[styles.feedTitle, { color: colors.textPrimary }]}>Compatible Travelers</Text>
-                  <Text style={[styles.feedSubtitle, { color: colors.textSecondary }]}>
-                    {travelers.length} traveler{travelers.length === 1 ? '' : 's'} matching your travel criteria
-                  </Text>
-                </View>
-                <TouchableOpacity
-                  onPress={() => setFilterModalVisible(true)}
-                  style={[styles.filterPillBtn, { backgroundColor: colors.chipBg, borderColor: colors.chipBorder }]}
-                >
-                  <Ionicons name="filter" size={14} color={colors.primary} />
-                  <Text style={[styles.filterPillText, { color: colors.primary }]}>Filters</Text>
-                </TouchableOpacity>
-              </View>
-
-              {/* Discovery Feed */}
-              {loading ? (
-                <View>
-                  <SkeletonCard height={380} />
-                  <SkeletonCard height={380} />
-                </View>
-              ) : travelers.length > 0 ? (
-                travelers.map((traveler, index) => (
-                  <StaggeredCardWrapper key={traveler.id} index={index} style={styles.cardWrapper}>
-                    <DiscoveryCard
-                      traveler={traveler}
-                      onConnect={handleConnect}
-                      onPass={handlePass}
-                    />
-                    <TouchableOpacity
-                      onPress={() => handleOpenReport(traveler)}
-                      style={styles.reportBtn}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    >
-                      <Ionicons name="flag-outline" size={12} color={colors.textMuted} style={{ marginRight: 4 }} />
-                      <Text style={[styles.reportBtnText, { color: colors.textMuted }]}>Report traveler</Text>
-                    </TouchableOpacity>
-                  </StaggeredCardWrapper>
-                ))
-              ) : (
-                <EmptyState
-                  icon="earth-outline"
-                  title="No travelers found yet"
-                  description="Try changing your search destination, clearing active filters, or posting a trip to attract fellow travelers."
-                  actionTitle="Reset All Filters"
-                  onAction={resetFilters}
-                />
-              )}
-            </>
-          )}
-        </ScrollView>
-
-        {/* Filter Bottom Sheet Modal */}
-        <Modal
-          visible={filterModalVisible}
-          animationType="slide"
-          transparent
-          onRequestClose={() => setFilterModalVisible(false)}
-        >
-          <View style={styles.modalBackdrop}>
-            <View style={[styles.modalSheet, { backgroundColor: colors.modalBg, borderColor: colors.borderGlass }]}>
-              <View style={[styles.sheetHeader, { borderBottomColor: colors.border }]}>
-                <Text style={[styles.sheetTitle, { color: colors.textPrimary }]}>Discovery Filters</Text>
-                <TouchableOpacity onPress={() => setFilterModalVisible(false)}>
-                  <Ionicons name="close" size={24} color={colors.textPrimary} />
-                </TouchableOpacity>
-              </View>
-
-              <ScrollView style={styles.sheetContent} showsVerticalScrollIndicator={false}>
-                <Text style={[styles.filterSectionTitle, { color: colors.textPrimary }]}>Gender Preference</Text>
-                <View style={styles.chipsWrap}>
-                  {GENDERS.map((g) => (
-                    <FilterChip
-                      key={g}
-                      label={g}
-                      selected={selectedGender === g}
-                      onPress={() => setSelectedGender(g)}
-                    />
-                  ))}
-                </View>
-
-                <Text style={[styles.filterSectionTitle, { color: colors.textPrimary }]}>Travel Vibe & Style</Text>
-                <View style={styles.chipsWrap}>
-                  {FILTER_STYLES.map((st) => (
-                    <FilterChip
-                      key={st}
-                      label={st}
-                      selected={selectedStyle === st}
-                      onPress={() => setSelectedStyle(st)}
-                    />
-                  ))}
-                </View>
-
-                {/* Verified Toggle */}
-                <TouchableOpacity
-                  onPress={() => setOnlyVerified(!onlyVerified)}
-                  style={[styles.verifiedToggleRow, { backgroundColor: colors.chipBg, borderColor: colors.border }]}
-                  activeOpacity={0.8}
-                >
-                  <View style={{ flex: 1, marginRight: 12 }}>
-                    <Text style={[styles.toggleTitle, { color: colors.textPrimary }]}>Verified Travelers Only</Text>
-                    <Text style={[styles.toggleSubtitle, { color: colors.textSecondary }]}>
-                      Show only travelers with confirmed community selfie identity verification.
-                    </Text>
-                  </View>
-                  <Ionicons
-                    name={onlyVerified ? 'checkbox' : 'square-outline'}
-                    size={24}
-                    color={onlyVerified ? colors.primary : colors.textMuted}
-                  />
-                </TouchableOpacity>
-              </ScrollView>
-
-              <View style={styles.sheetFooter}>
-                <TouchableOpacity onPress={resetFilters} style={styles.resetBtn}>
-                  <Text style={[styles.resetBtnText, { color: colors.textMuted }]}>Reset</Text>
-                </TouchableOpacity>
-                <PrimaryButton
-                  title="Apply Filters"
-                  onPress={() => {
-                    setFilterModalVisible(false);
-                    fetchTravelers();
-                  }}
-                  style={{ flex: 1 }}
-                />
-              </View>
-            </View>
-          </View>
-        </Modal>
-
-      {/* Safety Report Modal */}
-      <SafetyReportModal
-        visible={reportModalVisible}
-        onClose={() => setReportModalVisible(false)}
-        targetUser={reportingTraveler}
+      {/* User Profile Popup Bottom Sheet (Panel 2) */}
+      <UserProfileBottomSheet
+        visible={!!selectedPerson}
+        user={selectedPerson}
         currentUserId={user?.id}
-        onUserBlocked={handleUserBlocked}
+        onClose={() => setSelectedPerson(null)}
+        onMessageUser={handleMessageUser}
       />
 
-      {/* Cinematic Destination Zoom Map Overlay */}
-      <CinematicDestinationZoom
-        visible={cinematicZoomVisible}
-        destinationName={activeCinematicDestination}
-        onComplete={handleCinematicArrivalComplete}
-        onClose={handleCinematicClose}
-        onSelectAnotherDestination={() => {
-          setSearchModalVisible(true);
+      {/* Hangout Details Popup Bottom Sheet (Panel 3) */}
+      <HangoutDetailBottomSheet
+        visible={!!selectedHangout}
+        hangout={selectedHangout}
+        currentUser={user}
+        userProfile={profile}
+        onClose={() => setSelectedHangout(null)}
+        onHangoutJoined={(hangoutId) => {
+          loadMapData();
+        }}
+        onHostPress={(h) => {
+          setSelectedHangout(null);
+          // If host ID exists, show host profile
+          if (h.creator_id) {
+            setSelectedPerson({
+              id: h.creator_id,
+              name: h.host_name,
+              avatar_url: h.host_avatar,
+              is_verified: true,
+            });
+          }
         }}
       />
-
-      {/* Cinematic Search Interface & Popular Destinations Modal */}
-      <CinematicSearchModal
-        visible={searchModalVisible}
-        initialQuery={searchDestination}
-        onSelectDestination={handleStartCinematicJourney}
-        onClose={() => setSearchModalVisible(false)}
-      />
-
-      {/* Place Detail Modal */}
-      <PlaceDetailModal
-        visible={!!activePlaceDetail}
-        place={activePlaceDetail}
-        onClose={() => setActivePlaceDetail(null)}
-        onAddToTrip={(p) => setAddToTripTargetPlace(p)}
-      />
-
-      {/* Add to Trip Modal */}
-      <AddToTripModal
-        visible={!!addToTripTargetPlace}
-        place={addToTripTargetPlace}
-        onClose={() => setAddToTripTargetPlace(null)}
-        onAdded={() => showToast(`Added to your trip! ✨`)}
-      />
-    </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-  },
   container: {
     flex: 1,
-    backgroundColor: 'transparent',
+    backgroundColor: '#E8F1F5',
   },
-  toastBanner: {
+  topHeaderWrapper: {
     position: 'absolute',
-    top: 96,
-    left: 20,
-    right: 20,
-    zIndex: 200,
-    backgroundColor: '#FFFFFF',
-    borderRadius: RADII.xl,
-    paddingVertical: 12,
+    top: 0,
+    left: 0,
+    right: 0,
     paddingHorizontal: 16,
+    zIndex: 50,
+  },
+  headerGradientBg: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 180,
+  },
+  brandingRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    ...SHADOWS.card,
-  },
-  toastText: {
-    color: '#0F172A',
-    fontSize: 13,
-    fontWeight: '700',
-    flex: 1,
-  },
-  scrollBody: {
-    paddingTop: 4,
-  },
-  headerInsideScroll: {
-    paddingTop: 4,
-    paddingBottom: 14,
-    paddingHorizontal: 16,
-    backgroundColor: 'transparent',
-  },
-  searchBarContainer: {
-    marginHorizontal: 16,
-    marginBottom: 16,
-  },
-  searchLauncherBtn: {
-    marginBottom: 12,
-  },
-  searchLauncherContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    height: 52,
-    borderRadius: RADII.xl,
-    borderWidth: 1,
-    paddingHorizontal: 16,
-  },
-  searchLauncherIcon: {
-    marginRight: 12,
-  },
-  searchLauncherText: {
-    flex: 1,
-    fontFamily: FONTS.regular,
-    fontSize: 14,
-  },
-  searchLauncherClear: {
-    padding: 4,
-    marginLeft: 8,
-  },
-  chipsScroll: {
-    paddingVertical: 2,
-  },
-  feedHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
     justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    marginTop: 8,
-    marginBottom: 20,
+    paddingVertical: 4,
   },
-  feedTitle: {
-    fontFamily: FONTS.bold,
-    fontSize: 18,
-    fontWeight: '700',
-    color: COLORS.textPrimary,
-    letterSpacing: -0.2,
+  headerAvatarBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+    backgroundColor: '#E2E8F0',
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 2,
+    elevation: 2,
   },
-  feedSubtitle: {
-    fontFamily: FONTS.regular,
-    fontSize: 12,
-    color: COLORS.textSecondary,
-    marginTop: 2,
+  headerAvatarImg: {
+    width: '100%',
+    height: '100%',
   },
-  filterPillBtn: {
-    flexDirection: 'row',
+  headerAvatarFallback: {
+    width: '100%',
+    height: '100%',
+    backgroundColor: '#0A84FF',
     alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.10)',
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: RADII.full,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.20)',
-    gap: 4,
+    justifyContent: 'center',
   },
-  filterPillText: {
-    fontFamily: FONTS.bold,
-    fontSize: 12,
-    fontWeight: '700',
+  headerAvatarInitial: {
     color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '700',
   },
-  cardWrapper: {
-    marginBottom: 16,
-  },
-  reportBtn: {
-    flexDirection: 'row',
+  logoCenterWrap: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    alignSelf: 'center',
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    marginBottom: 24,
   },
-  reportBtnText: {
-    fontFamily: FONTS.medium,
-    fontSize: 11,
-    color: COLORS.textMuted,
-    fontWeight: '500',
+  brandLogoImg: {
+    width: 130,
+    height: 32,
   },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.60)',
-    justifyContent: 'flex-end',
+  headerActionsRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
-  modalSheet: {
-    backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    maxHeight: '80%',
-    paddingBottom: 24,
+  headerIconBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
+    alignItems: 'center',
+    justifyContent: 'center',
     borderWidth: 1,
     borderColor: '#E2E8F0',
   },
-  sheetHeader: {
+  notificationDot: {
+    position: 'absolute',
+    top: 7,
+    right: 8,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#EF4444',
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+  },
+  searchBarRow: {
+    marginTop: 8,
+  },
+  filtersRow: {
+    marginTop: 10,
+  },
+  bottomSummaryWrapper: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    zIndex: 40,
+  },
+  destinationFocusBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: 20,
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
-  },
-  sheetTitle: {
-    fontFamily: FONTS.bold,
-    fontSize: 18,
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-  sheetContent: {
-    padding: 20,
-  },
-  filterSectionTitle: {
-    fontFamily: FONTS.bold,
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#0F172A',
-    marginBottom: 10,
-    marginTop: 6,
-    letterSpacing: 0.1,
-  },
-  chipsWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    marginBottom: 16,
-  },
-  verifiedToggleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 16,
-    borderRadius: RADII.xl,
-    backgroundColor: '#F8FAFC',
+    backgroundColor: '#FFFFFF',
     marginTop: 8,
-    marginBottom: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 20,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
+    borderColor: '#BFDBFE',
+    alignSelf: 'flex-start',
+    maxWidth: '92%',
+    ...Platform.select({
+      web: { boxShadow: '0 2px 8px rgba(10, 132, 255, 0.12)' },
+      ios: { shadowColor: '#0A84FF', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.15, shadowRadius: 3 },
+      android: { elevation: 3 },
+    }),
   },
-  toggleTitle: {
-    fontFamily: FONTS.bold,
-    fontSize: 14,
-    fontWeight: '700',
-    color: COLORS.textPrimary,
-  },
-  toggleSubtitle: {
-    fontFamily: FONTS.regular,
-    fontSize: 12,
-    color: COLORS.textSecondary,
-    marginTop: 2,
-    lineHeight: 16,
-  },
-  sheetFooter: {
+  destinationFocusLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    gap: 12,
-  },
-  resetBtn: {
-    paddingVertical: 14,
-    paddingHorizontal: 16,
-  },
-  resetBtnText: {
-    fontFamily: FONTS.bold,
-    fontSize: 14,
-    fontWeight: '700',
-    color: COLORS.textMuted,
-  },
-  modeSegmentWrapper: {
-    flexDirection: 'row',
-    marginHorizontal: 16,
-    marginBottom: 14,
-    borderRadius: RADII.full,
-    padding: 3,
-    borderWidth: 1,
-  },
-  modeSegmentBtn: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 9,
-    borderRadius: RADII.full,
+    marginRight: 6,
   },
-  modeSegmentBtnActive: {
-    borderRadius: RADII.full,
-  },
-  modeSegmentBtnText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  modeSegmentBtnTextActive: {
-    fontFamily: FONTS.bold,
+  destinationFocusText: {
+    fontSize: 12.5,
     fontWeight: '700',
+    color: '#0A84FF',
+  },
+  clearDestinationFocusBtn: {
+    padding: 2,
   },
 });

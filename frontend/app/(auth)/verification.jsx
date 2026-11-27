@@ -1,3 +1,9 @@
+// ============================================================================
+// MAYBEWE IDENTITY VERIFICATION (app/(auth)/verification.jsx)
+// Minimal, clean, modern mobile-first screen matching MaybeWe visual language
+// Responsive across Android, iOS, and Web with zero horizontal overflow
+// ============================================================================
+
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -8,21 +14,20 @@ import {
   ScrollView,
   ActivityIndicator,
   Platform,
-  TextInput,
   Alert,
   Linking,
 } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
+import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
-import { COLORS, RADII, SHADOWS, FONTS, PALETTE } from '../../lib/theme';
-import PrimaryButton from '../../components/ui/PrimaryButton';
+import { FONTS } from '../../lib/theme';
 import TrustBadge from '../../components/ui/TrustBadge';
 import { useAuth } from '../../lib/authContext';
 import InputField from '../../components/ui/InputField';
 import { diagnoseWebCameraError, checkIsSecureContext } from '../../lib/faceVerification';
+import MaybeWeBrandLogo from '../../components/ui/MaybeWeBrandLogo';
 
 // Verification State Machine:
 // 'NOT_STARTED' | 'CAPTURED' | 'IN_PROGRESS' | 'VERIFIED' | 'FAILED' | 'PENDING'
@@ -43,7 +48,7 @@ export default function VerificationScreen() {
   // Diagnostic logging on mount
   useEffect(() => {
     console.log('[VerificationScreen] mount state:', {
-      hasSession: !!session,
+      hasSession: Boolean(session),
       userId: session?.user?.id || user?.id || profile?.id || 'NONE',
       profileStatus: profile?.verification_status || 'not_started',
     });
@@ -71,7 +76,6 @@ export default function VerificationScreen() {
 
   // Sync with user's stored status on mount
   useEffect(() => {
-    // Enforce DB authority: pending status remains pending until server approval
     if (profile?.verification_status === 'verified') {
       setVerificationState('VERIFIED');
     } else if (profile?.verification_status === 'pending') {
@@ -168,7 +172,6 @@ export default function VerificationScreen() {
         try {
           let stream = null;
           try {
-            // Attempt preferred high-quality front-facing webcam constraints first
             stream = await navigator.mediaDevices.getUserMedia({
               video: {
                 facingMode: 'user',
@@ -178,7 +181,6 @@ export default function VerificationScreen() {
               audio: false,
             });
           } catch (constraintErr) {
-            // If overconstrained (e.g. fixed external USB webcam without facingMode), fallback to standard video
             if (constraintErr.name === 'OverconstrainedError' || constraintErr.name === 'ConstraintNotSatisfiedError') {
               console.log('[Verification] Retrying getUserMedia with standard video constraints...');
               stream = await navigator.mediaDevices.getUserMedia({
@@ -200,7 +202,7 @@ export default function VerificationScreen() {
         return;
       }
 
-      // Native (Android / iOS): Live front camera only (no gallery fallback)
+      // Native (Android / iOS): Live front camera only
       const permission = await ImagePicker.requestCameraPermissionsAsync();
       if (!permission.granted) {
         Alert.alert(
@@ -244,7 +246,6 @@ export default function VerificationScreen() {
         if (res?.status === 'verified') {
           setVerificationState('VERIFIED');
         } else {
-          // Standard secure flow: submission enters pending review
           setVerificationState('PENDING');
         }
       } else {
@@ -307,7 +308,7 @@ export default function VerificationScreen() {
       });
       if (res?.success) {
         setRepairSuccess('Profile details saved! Your traveler profile is created and verification remains under review.');
-
+      } else {
         setRepairError(res?.error || 'Failed to save profile details. Please retry.');
       }
     } catch (err) {
@@ -317,13 +318,27 @@ export default function VerificationScreen() {
     }
   };
 
+  const handleFinish = () => {
+    if (verificationState === 'VERIFIED') {
+      router.replace('/(tabs)');
+    }
+  };
+
+  const handleBack = () => {
+    if (typeof router.canGoBack === 'function' && router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)/profile');
+    }
+  };
+
   const renderProfileRepairBox = () => {
     if (!profile?.needsProfileRepair && !repairSuccess) return null;
 
     return (
       <View style={styles.repairBox}>
         <View style={styles.repairHeader}>
-          <Ionicons name="person-circle-outline" size={24} color={COLORS.sunset} style={{ marginRight: 8 }} />
+          <Ionicons name="person-circle-outline" size={22} color="#0A84FF" style={{ marginRight: 8 }} />
           <Text style={styles.repairTitle}>Complete Profile Details</Text>
         </View>
         <Text style={styles.repairSubtitle}>
@@ -332,14 +347,14 @@ export default function VerificationScreen() {
 
         {repairError ? (
           <View style={styles.repairErrorBox}>
-            <Ionicons name="alert-circle" size={16} color="#FF6B6B" style={{ marginRight: 6 }} />
+            <Ionicons name="alert-circle" size={16} color="#DC2626" style={{ marginRight: 6 }} />
             <Text style={styles.repairErrorText}>{repairError}</Text>
           </View>
         ) : null}
 
         {repairSuccess ? (
           <View style={styles.repairSuccessBox}>
-            <Ionicons name="checkmark-circle" size={16} color="#4ADE80" style={{ marginRight: 6 }} />
+            <Ionicons name="checkmark-circle" size={16} color="#10B981" style={{ marginRight: 6 }} />
             <Text style={styles.repairSuccessText}>{repairSuccess}</Text>
           </View>
         ) : (
@@ -371,16 +386,16 @@ export default function VerificationScreen() {
 
             <TouchableOpacity
               onPress={handleSaveProfileDetails}
-              style={[styles.saveProfileBtn, isRepairing && { opacity: 0.7 }]}
+              style={[styles.primaryActionBtn, isRepairing && { opacity: 0.7 }]}
               disabled={isRepairing}
-              activeOpacity={0.8}
+              activeOpacity={0.88}
             >
               {isRepairing ? (
-                <ActivityIndicator size="small" color="#0F172A" style={{ marginRight: 8 }} />
+                <ActivityIndicator size="small" color="#FFFFFF" style={{ marginRight: 8 }} />
               ) : (
-                <Ionicons name="save-outline" size={18} color="#0F172A" style={{ marginRight: 8 }} />
+                <Ionicons name="save-outline" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
               )}
-              <Text style={styles.saveProfileBtnText}>
+              <Text style={styles.primaryActionBtnText}>
                 {isRepairing ? 'Saving Profile...' : 'Save Profile Details'}
               </Text>
             </TouchableOpacity>
@@ -390,43 +405,47 @@ export default function VerificationScreen() {
     );
   };
 
-  const handleFinish = () => {
-    if (verificationState === 'VERIFIED') {
-      router.replace('/(tabs)');
-    }
-  };
-
   return (
     <View style={styles.root}>
-      <View style={[styles.container, { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16 }]}>
-        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
-          {/* Top Bar with Back Button */}
-          <View style={styles.topBar}>
-            <TouchableOpacity
-              onPress={() => {
-                if (router.canGoBack()) {
-                  router.back();
-                } else {
-                  router.replace('/(tabs)/profile');
-                }
-              }}
-              style={styles.backButton}
-              activeOpacity={0.7}
-              accessibilityLabel="Go back"
-            >
-              <Ionicons name="arrow-back" size={20} color="#171817" />
-              <Text style={styles.backButtonText}>Back</Text>
-            </TouchableOpacity>
-          </View>
+      <StatusBar style="dark" />
 
-          {/* Top Header */}
-          <View style={styles.header}>
-            <View style={styles.headerIconWrapper}>
-              <Ionicons name="shield-checkmark" size={32} color="#0F172A" />
-            </View>
-            <Text style={styles.title}>Verify to join MaybeWe</Text>
-            <Text style={styles.subtitle}>
-              Take a quick selfie to verify your identity and keep our travel community safer. Verification is required before you can enter MaybeWe.
+      {/* Top Header Bar */}
+      <View
+        style={[
+          styles.topBar,
+          { paddingTop: Math.max(insets.top, 16) + 6 },
+        ]}
+      >
+        <TouchableOpacity
+          onPress={handleBack}
+          style={styles.backButton}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+        >
+          <Ionicons name="chevron-back" size={20} color="#0F172A" />
+        </TouchableOpacity>
+
+        <View style={styles.logoWrapper}>
+          <MaybeWeBrandLogo width={120} height={34} />
+        </View>
+
+        <View style={styles.topBarSpacer} />
+      </View>
+
+      <ScrollView
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: Math.max(insets.bottom, 16) + 24 },
+        ]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.contentContainer}>
+          {/* Main Headings */}
+          <View style={styles.headerSection}>
+            <Text style={styles.headingText}>Verify your identity</Text>
+            <Text style={styles.subtitleText}>
+              A quick selfie helps us build a safer community for travelers.
             </Text>
           </View>
 
@@ -452,7 +471,7 @@ export default function VerificationScreen() {
 
           {/* STATE 1 & 2: NOT_STARTED or CAPTURED */}
           {(verificationState === 'NOT_STARTED' || verificationState === 'CAPTURED') && (
-            <View style={[styles.card, SHADOWS.card]}>
+            <View style={styles.card}>
               {isWebCameraActive && Platform.OS === 'web' ? (
                 <View style={styles.webCameraBox}>
                   <div style={{ position: 'relative', width: '100%', maxWidth: 300, height: 300, borderRadius: 16, overflow: 'hidden', backgroundColor: '#000', margin: '0 auto' }}>
@@ -494,72 +513,94 @@ export default function VerificationScreen() {
                   <Image source={{ uri: selfieUri }} style={styles.selfiePreview} />
                   <TouchableOpacity
                     onPress={handleCaptureSelfie}
-                    style={styles.retakeButton}
-                    activeOpacity={0.8}
+                    style={styles.retakeBtn}
+                    activeOpacity={0.7}
+                    accessibilityRole="button"
+                    accessibilityLabel="Retake Photo"
                   >
-                    <Ionicons name="refresh" size={16} color="#0F172A" style={{ marginRight: 6 }} />
-                    <Text style={styles.retakeText}>Retake Photo</Text>
+                    <Ionicons name="refresh" size={15} color="#0A84FF" style={{ marginRight: 6 }} />
+                    <Text style={styles.retakeBtnText}>Retake Photo</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={styles.primaryActionBtn}
+                    onPress={handleSubmit}
+                    activeOpacity={0.88}
+                    accessibilityRole="button"
+                    accessibilityLabel="Submit Verification"
+                  >
+                    <View style={styles.btnRow}>
+                      <Text style={styles.primaryActionBtnText}>Submit Verification</Text>
+                      <Ionicons name="arrow-forward" size={17} color="#FFFFFF" style={{ marginLeft: 8 }} />
+                    </View>
                   </TouchableOpacity>
                 </View>
               ) : (
-                <View style={styles.cameraPlaceholder}>
+                <View style={styles.selfieCaptureSection}>
+                  {/* Clean Camera Icon in Soft Blue Circle */}
                   <View style={styles.cameraIconCircle}>
-                    <Ionicons name="camera-reverse-outline" size={44} color="#0F172A" />
+                    <Ionicons name="camera-outline" size={26} color="#0A84FF" />
                   </View>
-                  <Text style={styles.guidanceHeading}>Quick Selfie Check</Text>
-                  <Text style={styles.guidanceText}>
-                    • Make sure your face is well lit{'\n'}
-                    • Look directly at the front camera{'\n'}
-                    • No sunglasses, hats, or masks
-                  </Text>
 
+                  <Text style={styles.captureHeading}>Take a quick selfie</Text>
+
+                  {/* 3 Concise Tips */}
+                  <View style={styles.tipsContainer}>
+                    <View style={styles.tipRow}>
+                      <Ionicons name="checkmark-circle-outline" size={16} color="#0A84FF" style={styles.tipIcon} />
+                      <Text style={styles.tipText}>Face the camera in good lighting.</Text>
+                    </View>
+                    <View style={styles.tipRow}>
+                      <Ionicons name="checkmark-circle-outline" size={16} color="#0A84FF" style={styles.tipIcon} />
+                      <Text style={styles.tipText}>Keep your face clearly visible.</Text>
+                    </View>
+                    <View style={styles.tipRow}>
+                      <Ionicons name="checkmark-circle-outline" size={16} color="#0A84FF" style={styles.tipIcon} />
+                      <Text style={styles.tipText}>Remove sunglasses or face coverings.</Text>
+                    </View>
+                  </View>
+
+                  {/* Full-Width MaybeWe Blue Take Selfie Button */}
                   <TouchableOpacity
+                    style={styles.primaryActionBtn}
                     onPress={handleCaptureSelfie}
-                    style={styles.captureBtn}
-                    activeOpacity={0.8}
+                    activeOpacity={0.88}
+                    accessibilityRole="button"
+                    accessibilityLabel="Take Selfie"
                   >
-                    <Ionicons name="camera" size={18} color="#0F172A" style={{ marginRight: 8 }} />
-                    <Text style={styles.captureBtnText}>Open Camera</Text>
+                    <View style={styles.btnRow}>
+                      <Ionicons name="camera" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
+                      <Text style={styles.primaryActionBtnText}>Take Selfie</Text>
+                    </View>
                   </TouchableOpacity>
                 </View>
               )}
 
               {/* Insecure context warning for web */}
               {Platform.OS === 'web' && typeof window !== 'undefined' && !checkIsSecureContext() && (
-                <View style={[styles.mandatoryNoticeBox, { backgroundColor: '#FEE2E2', borderColor: '#FCA5A5', marginTop: 12 }]}>
+                <View style={[styles.noticeBox, { backgroundColor: '#FEE2E2', borderColor: '#FCA5A5', marginTop: 12 }]}>
                   <Ionicons name="warning-outline" size={16} color="#DC2626" style={{ marginRight: 8 }} />
-                  <Text style={[styles.mandatoryNoticeText, { color: '#B91C1C' }]}>
+                  <Text style={[styles.noticeText, { color: '#B91C1C' }]}>
                     HTTPS Connection Required: Browser webcam streaming is disabled on unencrypted connections. Please access MaybeWe over HTTPS or verify on your mobile phone.
                   </Text>
                 </View>
               )}
 
-              {/* Requirement notice: No bypass allowed */}
-              <View style={styles.mandatoryNoticeBox}>
-                <Ionicons name="lock-closed" size={16} color="#0F172A" style={{ marginRight: 8 }} />
-                <Text style={styles.mandatoryNoticeText}>
-                  Mandatory Step: Verification ensures every traveler in MaybeWe is real.
+              {/* Understated Privacy Reassurance */}
+              <View style={styles.privacyReassuranceRow}>
+                <Ionicons name="lock-closed-outline" size={14} color="#64748B" style={{ marginRight: 6 }} />
+                <Text style={styles.privacyReassuranceText}>
+                  Your selfie is used for identity verification and community safety.
                 </Text>
               </View>
-
-              {selfieUri && (
-                <View style={styles.actions}>
-                  <PrimaryButton
-                    title="Submit for Verification  →"
-                    size="lg"
-                    onPress={handleSubmit}
-                    style={{ width: '100%' }}
-                  />
-                </View>
-              )}
             </View>
           )}
 
           {/* STATE 3: IN_PROGRESS */}
           {verificationState === 'IN_PROGRESS' && (
-            <View style={[styles.card, SHADOWS.card, styles.submittedCard]}>
-              <View style={styles.verifyingSpinnerWrap}>
-                <ActivityIndicator size="large" color="#0F172A" />
+            <View style={[styles.card, styles.submittedCard]}>
+              <View style={styles.spinnerCircle}>
+                <ActivityIndicator size="large" color="#0A84FF" />
               </View>
               <Text style={styles.submittedTitle}>Verifying Your Selfie</Text>
               <Text style={styles.submittedSubtitle}>
@@ -567,7 +608,7 @@ export default function VerificationScreen() {
               </Text>
               <View style={styles.progressStepsBox}>
                 <Text style={styles.progressStepLine}>✓ Selfie captured</Text>
-                <Text style={styles.progressStepLine}>⏳ Processing safety verification...</Text>
+                <Text style={styles.progressStepLineActive}>⏳ Processing safety verification...</Text>
                 <Text style={styles.progressStepLineMuted}>• Unlocking MaybeWe application</Text>
               </View>
             </View>
@@ -575,9 +616,9 @@ export default function VerificationScreen() {
 
           {/* STATE 4: VERIFIED */}
           {verificationState === 'VERIFIED' && (
-            <View style={[styles.card, SHADOWS.card, styles.submittedCard]}>
-              <View style={styles.successIcon}>
-                <Ionicons name="checkmark-done-circle" size={56} color={COLORS.success} />
+            <View style={[styles.card, styles.submittedCard]}>
+              <View style={styles.statusIconWrap}>
+                <Ionicons name="checkmark-done-circle" size={54} color="#10B981" />
               </View>
               <Text style={styles.submittedTitle}>Verification Successful</Text>
               <Text style={styles.submittedSubtitle}>
@@ -589,26 +630,32 @@ export default function VerificationScreen() {
               </View>
 
               <View style={styles.verifiedBenefitsBox}>
-                <Ionicons name="shield-checkmark" size={18} color={COLORS.success} style={{ marginRight: 8 }} />
+                <Ionicons name="shield-checkmark" size={18} color="#10B981" style={{ marginRight: 8 }} />
                 <Text style={styles.verifiedBenefitsText}>
                   Full Verified status active: You can now chat, match, and coordinate journeys securely.
                 </Text>
               </View>
 
-              <PrimaryButton
-                title="Continue to Explore  →"
-                size="lg"
+              <TouchableOpacity
+                style={[styles.primaryActionBtn, { marginTop: 20 }]}
                 onPress={handleFinish}
-                style={{ width: '100%', marginTop: 24 }}
-              />
+                activeOpacity={0.88}
+                accessibilityRole="button"
+                accessibilityLabel="Continue to Explore"
+              >
+                <View style={styles.btnRow}>
+                  <Text style={styles.primaryActionBtnText}>Continue to Explore</Text>
+                  <Ionicons name="arrow-forward" size={17} color="#FFFFFF" style={{ marginLeft: 8 }} />
+                </View>
+              </TouchableOpacity>
             </View>
           )}
 
           {/* STATE 5: FAILED / REJECTED */}
           {verificationState === 'FAILED' && (
-            <View style={[styles.card, SHADOWS.card, styles.submittedCard]}>
-              <View style={styles.failedIcon}>
-                <Ionicons name="alert-circle" size={56} color="#FF6B6B" />
+            <View style={[styles.card, styles.submittedCard]}>
+              <View style={styles.statusIconWrap}>
+                <Ionicons name="alert-circle" size={54} color="#EF4444" />
               </View>
               <Text style={styles.submittedTitle}>Verification Unsuccessful</Text>
               <Text style={styles.submittedSubtitle}>
@@ -616,26 +663,32 @@ export default function VerificationScreen() {
               </Text>
 
               <View style={styles.failedNoticeBox}>
-                <Ionicons name="information-circle-outline" size={18} color="#FF6B6B" style={{ marginRight: 8 }} />
+                <Ionicons name="information-circle-outline" size={18} color="#EF4444" style={{ marginRight: 8 }} />
                 <Text style={styles.failedNoticeText}>
                   Verification is required to enter MaybeWe. Please retake your selfie following the guidance.
                 </Text>
               </View>
 
-              <PrimaryButton
-                title="Retry Selfie Verification"
-                size="lg"
+              <TouchableOpacity
+                style={[styles.primaryActionBtn, { marginTop: 20 }]}
                 onPress={handleRetry}
-                style={{ width: '100%', marginTop: 24 }}
-              />
+                activeOpacity={0.88}
+                accessibilityRole="button"
+                accessibilityLabel="Retry Selfie Verification"
+              >
+                <View style={styles.btnRow}>
+                  <Ionicons name="refresh" size={17} color="#FFFFFF" style={{ marginRight: 8 }} />
+                  <Text style={styles.primaryActionBtnText}>Retry Selfie Verification</Text>
+                </View>
+              </TouchableOpacity>
             </View>
           )}
 
           {/* STATE 6: PENDING */}
           {verificationState === 'PENDING' && (
-            <View style={[styles.card, SHADOWS.card, styles.submittedCard]}>
-              <View style={styles.pendingIcon}>
-                <Ionicons name="time-outline" size={56} color={COLORS.sunset} />
+            <View style={[styles.card, styles.submittedCard]}>
+              <View style={styles.statusIconWrap}>
+                <Ionicons name="time-outline" size={54} color="#F59E0B" />
               </View>
               <Text style={styles.submittedTitle}>Verification Under Review</Text>
               <Text style={styles.submittedSubtitle}>
@@ -650,30 +703,32 @@ export default function VerificationScreen() {
 
               <TouchableOpacity
                 onPress={handleCheckPendingStatus}
-                style={[styles.refreshBtn, isChecking && { opacity: 0.7 }]}
-                activeOpacity={0.8}
+                style={[styles.primaryActionBtn, { marginTop: 16 }, isChecking && { opacity: 0.7 }]}
+                activeOpacity={0.88}
                 disabled={isChecking}
+                accessibilityRole="button"
+                accessibilityLabel="Check Status"
               >
                 {isChecking ? (
-                  <ActivityIndicator size="small" color="#0F172A" style={{ marginRight: 8 }} />
+                  <ActivityIndicator size="small" color="#FFFFFF" style={{ marginRight: 8 }} />
                 ) : (
-                  <Ionicons name="refresh-outline" size={18} color="#0F172A" style={{ marginRight: 8 }} />
+                  <View style={styles.btnRow}>
+                    <Ionicons name="refresh-outline" size={18} color="#FFFFFF" style={{ marginRight: 8 }} />
+                    <Text style={styles.primaryActionBtnText}>Check Status / Confirm</Text>
+                  </View>
                 )}
-                <Text style={styles.refreshBtnText}>
-                  {isChecking ? 'Checking Status...' : 'Check Status / Confirm'}
-                </Text>
               </TouchableOpacity>
 
               {statusFeedback ? (
                 <View style={styles.pendingFeedbackBox}>
-                  <Ionicons name="information-circle-outline" size={16} color={COLORS.sunset} style={{ marginRight: 6, marginTop: 1 }} />
+                  <Ionicons name="information-circle-outline" size={16} color="#0A84FF" style={{ marginRight: 6, marginTop: 1 }} />
                   <Text style={styles.pendingFeedbackText}>{statusFeedback}</Text>
                 </View>
               ) : null}
             </View>
           )}
-        </ScrollView>
-      </View>
+        </View>
+      </ScrollView>
     </View>
   );
 }
@@ -681,355 +736,335 @@ export default function VerificationScreen() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: '#F7F5F0',
+    backgroundColor: '#F4F8FC',
   },
-  container: {
-    flex: 1,
-    backgroundColor: 'transparent',
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     paddingHorizontal: 20,
+    paddingBottom: 10,
+    backgroundColor: '#F4F8FC',
+  },
+  backButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: 'rgba(10, 132, 255, 0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Platform.select({
+      web: { boxShadow: '0 2px 8px rgba(10, 132, 255, 0.06)' },
+      ios: { shadowColor: '#0A84FF', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.08, shadowRadius: 5 },
+      android: { elevation: 2 },
+    }),
+  },
+  logoWrapper: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  topBarSpacer: {
+    width: 40,
   },
   scrollContent: {
     flexGrow: 1,
-    justifyContent: 'center',
+    paddingHorizontal: 20,
+    paddingTop: 4,
   },
-  topBar: {
+  contentContainer: {
     width: '100%',
-    flexDirection: 'row',
+    maxWidth: 440,
+    alignSelf: 'center',
+  },
+  headerSection: {
     alignItems: 'center',
-    marginBottom: 12,
+    marginBottom: 16,
   },
-  backButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: 20,
-    backgroundColor: '#F5EEE5',
-    borderWidth: 1,
-    borderColor: '#EDE5DA',
-  },
-  backButtonText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 14,
-    color: '#171817',
-    marginLeft: 6,
-  },
-  header: {
-    alignItems: 'center',
-    marginBottom: 20,
-  },
-  headerIconWrapper: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: '#F1EEE6',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: '#D7D2C8',
-  },
-  title: {
-    fontFamily: FONTS.extraBold,
+  headingText: {
+    fontFamily: FONTS.bold,
     fontSize: 24,
     fontWeight: '800',
-    color: '#171817',
-    letterSpacing: -0.5,
-    marginBottom: 8,
+    color: '#0F172A',
     textAlign: 'center',
+    letterSpacing: -0.4,
+    marginBottom: 6,
   },
-  subtitle: {
+  subtitleText: {
     fontFamily: FONTS.regular,
-    fontSize: 13,
-    color: '#77766F',
+    fontSize: 14,
+    color: '#64748B',
     textAlign: 'center',
     lineHeight: 20,
     maxWidth: 340,
   },
   card: {
-    backgroundColor: 'rgba(251, 250, 247, 0.95)',
-    borderRadius: RADII.xl,
-    padding: 24,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 20,
     borderWidth: 1,
-    borderColor: '#D7D2C8',
-    ...SHADOWS.card,
-    alignItems: 'center',
+    borderColor: 'rgba(10, 132, 255, 0.10)',
+    alignSelf: 'stretch',
+    width: '100%',
+    marginBottom: 16,
+    ...Platform.select({
+      web: { boxShadow: '0 2px 10px rgba(10, 132, 255, 0.05)' },
+      ios: { shadowColor: '#0A84FF', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.06, shadowRadius: 6 },
+      android: { elevation: 2 },
+    }),
   },
   submittedCard: {
-    paddingVertical: 32,
-  },
-  webCameraBox: {
-    alignItems: 'center',
-    paddingVertical: 12,
-  },
-  webCameraActions: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginTop: 16,
-    gap: 12,
-  },
-  webCancelBtn: {
+    paddingVertical: 26,
     paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderRadius: 24,
-    backgroundColor: '#F1F5F9',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-  },
-  webCancelBtnText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 14,
-    color: '#475569',
-    fontWeight: '600',
-  },
-  webSnapBtn: {
-    flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-    borderRadius: 24,
-    backgroundColor: '#0F172A',
   },
-  webSnapBtnText: {
-    fontFamily: FONTS.bold,
-    fontSize: 14,
-    color: '#FFFFFF',
-    fontWeight: '700',
-  },
-  cameraPlaceholder: {
+  selfieCaptureSection: {
     alignItems: 'center',
     width: '100%',
-    paddingVertical: 12,
   },
   cameraIconCircle: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    backgroundColor: '#F1EEE6',
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: 'rgba(10, 132, 255, 0.08)',
     borderWidth: 1,
-    borderColor: '#D7D2C8',
+    borderColor: 'rgba(10, 132, 255, 0.16)',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 14,
+    marginBottom: 10,
   },
-  guidanceHeading: {
+  captureHeading: {
     fontFamily: FONTS.bold,
     fontSize: 16,
     fontWeight: '700',
-    color: '#171817',
-    marginBottom: 6,
-  },
-  guidanceText: {
-    fontFamily: FONTS.medium,
-    fontSize: 13,
-    color: '#45453F',
-    lineHeight: 20,
-    marginBottom: 18,
+    color: '#0F172A',
+    marginBottom: 12,
     textAlign: 'center',
   },
-  captureBtn: {
+  tipsContainer: {
+    width: '100%',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 12,
+    marginBottom: 16,
+    gap: 8,
+  },
+  tipRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#171817',
-    paddingVertical: 14,
-    paddingHorizontal: 28,
-    borderRadius: RADII.full,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.12)',
   },
-  captureBtnText: {
+  tipIcon: {
+    marginRight: 8,
+  },
+  tipText: {
+    fontFamily: FONTS.regular,
+    fontSize: 13,
+    color: '#475569',
+    flex: 1,
+    lineHeight: 18,
+  },
+  primaryActionBtn: {
+    width: '100%',
+    alignSelf: 'stretch',
+    height: 50,
+    borderRadius: 14,
+    backgroundColor: '#0A84FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Platform.select({
+      web: { boxShadow: '0 4px 14px rgba(10, 132, 255, 0.28)' },
+      ios: { shadowColor: '#0A84FF', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.25, shadowRadius: 8 },
+      android: { elevation: 3 },
+    }),
+  },
+  btnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  primaryActionBtnText: {
     fontFamily: FONTS.bold,
-    color: '#FBFAF7',
-    fontSize: 15,
+    fontSize: 15.5,
     fontWeight: '700',
+    color: '#FFFFFF',
+    letterSpacing: 0.2,
+  },
+  privacyReassuranceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 12,
+    paddingHorizontal: 8,
+  },
+  privacyReassuranceText: {
+    fontFamily: FONTS.regular,
+    fontSize: 12.5,
+    color: '#64748B',
+    textAlign: 'center',
+    lineHeight: 17,
+    flex: 1,
   },
   previewContainer: {
     alignItems: 'center',
     width: '100%',
-    marginBottom: 16,
   },
   selfiePreview: {
-    width: 170,
-    height: 170,
-    borderRadius: 85,
-    borderWidth: 2,
-    borderColor: '#B99A5E',
-    marginBottom: 12,
+    width: 150,
+    height: 150,
+    borderRadius: 75,
+    borderWidth: 2.5,
+    borderColor: '#0A84FF',
+    marginBottom: 10,
   },
-  retakeButton: {
+  retakeBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 6,
     paddingHorizontal: 12,
+    marginBottom: 12,
   },
-  retakeText: {
+  retakeBtnText: {
     fontFamily: FONTS.semiBold,
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: '600',
-    color: '#77766F',
+    color: '#0A84FF',
   },
-  mandatoryNoticeBox: {
+  noticeBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F1EEE6',
-    borderRadius: RADII.md,
+    borderRadius: 12,
     paddingVertical: 10,
-    paddingHorizontal: 14,
-    marginTop: 14,
+    paddingHorizontal: 12,
     borderWidth: 1,
-    borderColor: '#D7D2C8',
     width: '100%',
   },
-  mandatoryNoticeText: {
-    fontFamily: FONTS.medium,
+  noticeText: {
+    fontFamily: FONTS.regular,
     fontSize: 12,
-    color: '#45453F',
     flex: 1,
     lineHeight: 16,
   },
-  actions: {
-    width: '100%',
-    alignItems: 'center',
-    marginTop: 14,
-  },
-  verifyingSpinnerWrap: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    backgroundColor: '#F1EEE6',
+  spinnerCircle: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: 'rgba(10, 132, 255, 0.08)',
     borderWidth: 1,
-    borderColor: '#D7D2C8',
+    borderColor: 'rgba(10, 132, 255, 0.16)',
     alignItems: 'center',
     justifyContent: 'center',
+    marginBottom: 14,
+  },
+  statusIconWrap: {
+    marginBottom: 12,
+  },
+  submittedTitle: {
+    fontFamily: FONTS.bold,
+    fontSize: 20,
+    fontWeight: '800',
+    color: '#0F172A',
+    marginBottom: 6,
+    textAlign: 'center',
+    letterSpacing: -0.3,
+  },
+  submittedSubtitle: {
+    fontFamily: FONTS.regular,
+    fontSize: 13.5,
+    color: '#64748B',
+    textAlign: 'center',
     marginBottom: 16,
+    lineHeight: 19,
+    paddingHorizontal: 8,
   },
   progressStepsBox: {
-    backgroundColor: '#F1EEE6',
-    borderRadius: RADII.lg,
+    backgroundColor: 'rgba(10, 132, 255, 0.06)',
+    borderRadius: 12,
     padding: 14,
     width: '100%',
-    marginTop: 14,
     gap: 8,
     borderWidth: 1,
-    borderColor: '#D7D2C8',
+    borderColor: 'rgba(10, 132, 255, 0.14)',
   },
   progressStepLine: {
     fontFamily: FONTS.medium,
     fontSize: 13,
-    color: '#171817',
+    color: '#10B981',
+  },
+  progressStepLineActive: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 13,
+    color: '#0A84FF',
   },
   progressStepLineMuted: {
-    fontFamily: FONTS.medium,
-    fontSize: 13,
-    color: '#77766F',
-  },
-  successIcon: {
-    marginBottom: 12,
-  },
-  failedIcon: {
-    marginBottom: 12,
-  },
-  pendingIcon: {
-    marginBottom: 12,
-  },
-  submittedTitle: {
-    fontFamily: FONTS.extraBold,
-    fontSize: 22,
-    fontWeight: '800',
-    color: '#171817',
-    marginBottom: 6,
-    textAlign: 'center',
-  },
-  submittedSubtitle: {
     fontFamily: FONTS.regular,
     fontSize: 13,
-    color: '#77766F',
-    textAlign: 'center',
-    marginBottom: 16,
-    lineHeight: 19,
+    color: '#94A3B8',
   },
   badgeWrapper: {
     width: '100%',
-    marginBottom: 18,
+    marginBottom: 16,
   },
   verifiedBenefitsBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(220, 229, 223, 0.45)',
+    backgroundColor: '#ECFDF5',
     borderWidth: 1,
-    borderColor: 'rgba(51, 70, 60, 0.25)',
-    borderRadius: RADII.md,
+    borderColor: '#A7F3D0',
+    borderRadius: 12,
     padding: 12,
     width: '100%',
   },
   verifiedBenefitsText: {
     fontFamily: FONTS.medium,
     flex: 1,
-    fontSize: 12,
-    color: '#33463C',
+    fontSize: 12.5,
+    color: '#065F46',
     lineHeight: 17,
   },
   failedNoticeBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F1EEE6',
+    backgroundColor: '#FEF2F2',
     borderWidth: 1,
-    borderColor: '#D7D2C8',
-    borderRadius: RADII.md,
+    borderColor: '#FEE2E2',
+    borderRadius: 12,
     padding: 12,
     width: '100%',
   },
   failedNoticeText: {
     fontFamily: FONTS.medium,
     flex: 1,
-    fontSize: 12,
-    color: '#171817',
+    fontSize: 12.5,
+    color: '#991B1B',
     lineHeight: 17,
-  },
-  refreshBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#171817',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.12)',
-    paddingVertical: 13,
-    paddingHorizontal: 22,
-    borderRadius: RADII.full,
-    marginTop: 18,
-    width: '100%',
-  },
-  refreshBtnText: {
-    fontFamily: FONTS.bold,
-    fontSize: 14,
-    color: '#FBFAF7',
-    fontWeight: '700',
   },
   pendingFeedbackBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(185, 154, 94, 0.12)',
+    backgroundColor: 'rgba(10, 132, 255, 0.06)',
     borderWidth: 1,
-    borderColor: 'rgba(185, 154, 94, 0.35)',
-    borderRadius: RADII.lg,
+    borderColor: 'rgba(10, 132, 255, 0.16)',
+    borderRadius: 12,
     padding: 12,
     width: '100%',
     marginTop: 14,
   },
   pendingFeedbackText: {
-    fontFamily: FONTS.medium,
+    fontFamily: FONTS.regular,
     flex: 1,
     fontSize: 12,
-    color: '#B99A5E',
+    color: '#0A84FF',
     lineHeight: 17,
   },
   repairBox: {
     width: '100%',
-    backgroundColor: 'rgba(185, 154, 94, 0.08)',
+    backgroundColor: '#F8FAFC',
     borderWidth: 1,
-    borderColor: 'rgba(185, 154, 94, 0.30)',
-    borderRadius: RADII.xl,
+    borderColor: '#E2E8F0',
+    borderRadius: 14,
     padding: 16,
     marginVertical: 14,
   },
@@ -1042,85 +1077,47 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.bold,
     fontSize: 15,
     fontWeight: '700',
-    color: '#B99A5E',
+    color: '#0F172A',
   },
   repairSubtitle: {
     fontFamily: FONTS.regular,
-    fontSize: 12,
-    color: '#77766F',
+    fontSize: 12.5,
+    color: '#64748B',
     lineHeight: 17,
     marginBottom: 14,
-  },
-  repairInputGroup: {
-    marginBottom: 12,
-    width: '100%',
-  },
-  repairInputLabel: {
-    fontFamily: FONTS.medium,
-    fontSize: 12,
-    color: '#171817',
-    marginBottom: 6,
-  },
-  repairTextInput: {
-    backgroundColor: '#F1EEE6',
-    borderWidth: 1,
-    borderColor: '#D7D2C8',
-    borderRadius: RADII.lg,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    color: '#171817',
-    fontFamily: FONTS.regular,
-    fontSize: 14,
   },
   repairErrorBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(169, 111, 92, 0.12)',
+    backgroundColor: '#FEF2F2',
     borderWidth: 1,
-    borderColor: 'rgba(169, 111, 92, 0.30)',
-    borderRadius: RADII.md,
+    borderColor: '#FEE2E2',
+    borderRadius: 10,
     padding: 10,
     marginBottom: 12,
   },
   repairErrorText: {
     fontFamily: FONTS.medium,
     fontSize: 12,
-    color: '#A96F5C',
+    color: '#DC2626',
     flex: 1,
   },
   repairSuccessBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(51, 70, 60, 0.12)',
+    backgroundColor: '#ECFDF5',
     borderWidth: 1,
-    borderColor: 'rgba(51, 70, 60, 0.30)',
-    borderRadius: RADII.md,
+    borderColor: '#A7F3D0',
+    borderRadius: 10,
     padding: 10,
     marginBottom: 12,
   },
   repairSuccessText: {
     fontFamily: FONTS.medium,
     fontSize: 12,
-    color: '#33463C',
+    color: '#065F46',
     flex: 1,
     lineHeight: 16,
-  },
-  saveProfileBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#171817',
-    paddingVertical: 12,
-    paddingHorizontal: 20,
-    borderRadius: RADII.full,
-    marginTop: 6,
-    width: '100%',
-  },
-  saveProfileBtnText: {
-    fontFamily: FONTS.bold,
-    fontSize: 14,
-    color: '#FBFAF7',
-    fontWeight: '700',
   },
   unauthBanner: {
     flexDirection: 'row',
@@ -1128,34 +1125,73 @@ const styles = StyleSheet.create({
     backgroundColor: '#FEF3C7',
     borderColor: '#F59E0B',
     borderWidth: 1,
-    borderRadius: RADII.lg,
+    borderRadius: 12,
     padding: 14,
     marginBottom: 16,
   },
   unauthTitle: {
     fontFamily: FONTS.bold,
-    fontSize: 14,
+    fontSize: 13.5,
     color: '#92400E',
-    marginBottom: 4,
+    marginBottom: 3,
     fontWeight: '700',
   },
   unauthText: {
     fontFamily: FONTS.regular,
     fontSize: 12,
     color: '#78350F',
-    lineHeight: 18,
+    lineHeight: 17,
     marginBottom: 10,
   },
   unauthLoginBtn: {
-    backgroundColor: '#92400E',
-    paddingVertical: 8,
+    backgroundColor: '#0A84FF',
+    paddingVertical: 7,
     paddingHorizontal: 14,
-    borderRadius: RADII.full,
+    borderRadius: 10,
     alignSelf: 'flex-start',
   },
   unauthLoginBtnText: {
     fontFamily: FONTS.bold,
     fontSize: 12,
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  webCameraBox: {
+    alignItems: 'center',
+    paddingVertical: 10,
+  },
+  webCameraActions: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginTop: 14,
+    gap: 12,
+  },
+  webCancelBtn: {
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+  },
+  webCancelBtnText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 13.5,
+    color: '#475569',
+    fontWeight: '600',
+  },
+  webSnapBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: '#0A84FF',
+  },
+  webSnapBtnText: {
+    fontFamily: FONTS.bold,
+    fontSize: 13.5,
     color: '#FFFFFF',
     fontWeight: '700',
   },

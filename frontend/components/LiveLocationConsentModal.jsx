@@ -1,6 +1,6 @@
 // ============================================================================
 // MAYBEWE LIVE LOCATION CONSENT MODAL (components/LiveLocationConsentModal.jsx)
-// Luxury consent sheet for foreground live location with privacy modes
+// Clean MaybeWe blue-and-white theme for real-time foreground location sharing
 // Zero TypeScript, Pure JavaScript/JSX
 // ============================================================================
 
@@ -13,12 +13,12 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Alert,
+  ScrollView,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import * as Location from 'expo-location';
 import { DURATION_OPTIONS, PRIVACY_MODES, startLiveLocationSession } from '../lib/liveLocation.js';
-import { getUserPrivacySettings } from '../lib/privacySettings.js';
 import { isValidUUID, isSupabaseConfigured } from '../lib/supabaseClient.js';
 import { useAuth } from '../lib/authContext.jsx';
 import { SHADOWS } from '../lib/theme';
@@ -36,23 +36,18 @@ export default function LiveLocationConsentModal({
   const router = useRouter();
   const { user } = useAuth();
   const [selectedDuration, setSelectedDuration] = useState('1h');
-  const [privacyMode, setPrivacyMode] = useState('approximate'); // Privacy-first default (Migration 07)
+  const [privacyMode, setPrivacyMode] = useState('precise'); // Precise Location by default
   const [loading, setLoading] = useState(false);
 
   const effectiveOwnerId = (user?.id && isValidUUID(user.id)) ? user.id : currentUserId;
 
-  // Hydrate user's saved default location privacy mode
+  // Requirement: Opening the sharing sheet again should default to Precise unless the user explicitly changes the current selection.
   useEffect(() => {
-    if (visible && effectiveOwnerId) {
-      getUserPrivacySettings(effectiveOwnerId)
-        .then((settings) => {
-          if (settings?.live_location_default_mode) {
-            setPrivacyMode(settings.live_location_default_mode);
-          }
-        })
-        .catch(() => {});
+    if (visible) {
+      setPrivacyMode('precise');
+      setSelectedDuration('1h');
     }
-  }, [visible, effectiveOwnerId]);
+  }, [visible]);
 
   const handleStartShare = async () => {
     // Validate authorized target before requesting location or initiating session
@@ -67,7 +62,7 @@ export default function LiveLocationConsentModal({
     if (!hasValidTarget) {
       Alert.alert(
         'Unable to Share Location',
-        'An authorized target (user, chat group, or match) is required.'
+        'An authorized conversation (user, chat group, or match) is required.'
       );
       return;
     }
@@ -94,7 +89,7 @@ export default function LiveLocationConsentModal({
         } else {
           Alert.alert(
             'Location Permission Required',
-            'Foreground device location permission is required by your device to share live location with companions.'
+            'Foreground device location permission is required to share your live location with your travel companion.'
           );
           setLoading(false);
           return;
@@ -103,7 +98,7 @@ export default function LiveLocationConsentModal({
         console.warn('Device location retrieval fallback:', locErr);
         Alert.alert(
           'Location Unavailable',
-          'Unable to determine device location. Please ensure location services are enabled on your device.'
+          'Unable to acquire device GPS coordinates. Please ensure location services are enabled on your device.'
         );
         setLoading(false);
         return;
@@ -112,7 +107,7 @@ export default function LiveLocationConsentModal({
       if (!coords || typeof coords.latitude !== 'number' || typeof coords.longitude !== 'number') {
         Alert.alert(
           'Location Unavailable',
-          'Valid device GPS coordinates could not be retrieved.'
+          'Valid GPS coordinates could not be retrieved from your device.'
         );
         setLoading(false);
         return;
@@ -133,7 +128,7 @@ export default function LiveLocationConsentModal({
         if (session.isVerificationRequired) {
           Alert.alert(
             'Identity Verification Required',
-            'You must verify your government ID and selfie before sharing live location with travelers.',
+            'You must verify your identity before sharing live location with travelers.',
             [
               { text: 'Later', style: 'cancel' },
               { text: 'Verify Now', onPress: () => { onClose(); router.push('/(auth)/verification'); } },
@@ -153,7 +148,7 @@ export default function LiveLocationConsentModal({
       if (err.isVerificationRequired || err.code === '42501') {
         Alert.alert(
           'Identity Verification Required',
-          'You must verify your government ID and selfie before sharing live location with travelers.',
+          'You must verify your identity before sharing live location with travelers.',
           [
             { text: 'Later', style: 'cancel' },
             { text: 'Verify Now', onPress: () => { onClose(); router.push('/(auth)/verification'); } },
@@ -173,76 +168,117 @@ export default function LiveLocationConsentModal({
         <View style={[styles.sheetContainer, SHADOWS.cardElevated]}>
           <View style={styles.dragHandle} />
 
-          {/* Header */}
-          <View style={styles.header}>
-            <View style={styles.iconCircle}>
-              <Ionicons name="navigate" size={24} color="#C8B27A" />
+          <ScrollView
+            bounces={false}
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={styles.scrollContent}
+          >
+            {/* 1. Header and Recipient Name */}
+            <View style={styles.header}>
+              <View style={styles.iconCircle}>
+                <Ionicons name="navigate" size={26} color="#0A84FF" />
+              </View>
+              <Text style={styles.title}>Share Live Location</Text>
+              <Text style={styles.subtitle}>
+                Coordinate directly with <Text style={styles.targetHighlight}>{targetName}</Text> in real-time.
+              </Text>
             </View>
-            <Text style={styles.title}>Share Live Location</Text>
-            <Text style={styles.subtitle}>
-              Coordinate directly with <Text style={styles.targetHighlight}>{targetName}</Text> in real-time.
-            </Text>
-          </View>
 
-          {/* Duration Picker */}
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Sharing Duration</Text>
-            <View style={styles.durationGrid}>
-              {DURATION_OPTIONS.map((d) => {
-                const isSelected = selectedDuration === d.id;
-                return (
-                  <TouchableOpacity
-                    key={d.id}
-                    style={[styles.durationCard, isSelected && styles.durationCardSelected]}
-                    activeOpacity={0.8}
-                    onPress={() => setSelectedDuration(d.id)}
-                  >
-                    <Text style={[styles.durationLabel, isSelected && styles.durationLabelSelected]}>
-                      {d.label}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          </View>
-
-          {/* Privacy Mode Picker */}
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Privacy Mode</Text>
-            <View style={styles.privacyBox}>
-              {PRIVACY_MODES.map((mode) => {
-                const isSelected = privacyMode === mode.id;
-                return (
-                  <TouchableOpacity
-                    key={mode.id}
-                    style={[styles.privacyRow, isSelected && styles.privacyRowSelected]}
-                    activeOpacity={0.8}
-                    onPress={() => setPrivacyMode(mode.id)}
-                  >
-                    <View style={styles.radioCircle}>
-                      {isSelected && <View style={styles.radioDot} />}
-                    </View>
-                    <View style={{ flex: 1, marginLeft: 10 }}>
-                      <Text style={[styles.privacyLabel, isSelected && styles.privacyLabelSelected]}>
-                        {mode.label}
+            {/* 2. Sharing Duration Section */}
+            <View style={styles.section}>
+              <View style={styles.sectionHeaderRow}>
+                <Text style={styles.sectionTitle}>SHARING DURATION</Text>
+                <Text style={styles.sectionHelp}>Auto-expires after time</Text>
+              </View>
+              <View style={styles.durationGrid}>
+                {DURATION_OPTIONS.map((d) => {
+                  const isSelected = selectedDuration === d.id;
+                  return (
+                    <TouchableOpacity
+                      key={d.id}
+                      style={[styles.durationCard, isSelected && styles.durationCardSelected]}
+                      activeOpacity={0.8}
+                      onPress={() => setSelectedDuration(d.id)}
+                    >
+                      <View style={[styles.durationIndicator, isSelected && styles.durationIndicatorSelected]} />
+                      <Text style={[styles.durationLabel, isSelected && styles.durationLabelSelected]}>
+                        {d.label}
                       </Text>
-                      <Text style={styles.privacyDesc}>{mode.description}</Text>
-                    </View>
-                  </TouchableOpacity>
-                );
-              })}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
             </View>
-          </View>
 
-          {/* Privacy Reassurance Note */}
-          <View style={styles.privacyNotice}>
-            <Ionicons name="shield-checkmark-outline" size={15} color="#8A867E" style={{ marginRight: 6 }} />
-            <Text style={styles.privacyNoticeText}>
-              Foreground only. You can stop sharing anytime. Location is never saved permanently.
-            </Text>
-          </View>
+            {/* 3. Privacy Mode Section */}
+            <View style={styles.section}>
+              <View style={styles.sectionHeaderRow}>
+                <Text style={styles.sectionTitle}>PRIVACY MODE</Text>
+                <Text style={styles.sectionHelp}>Precise by default</Text>
+              </View>
+              <View style={styles.privacyContainer}>
+                {/* Precise Location Card */}
+                <TouchableOpacity
+                  style={[styles.privacyCard, privacyMode === 'precise' && styles.privacyCardSelected]}
+                  activeOpacity={0.85}
+                  onPress={() => setPrivacyMode('precise')}
+                >
+                  <View style={[styles.radioCircle, privacyMode === 'precise' && styles.radioCircleSelected]}>
+                    {privacyMode === 'precise' && <View style={styles.radioDot} />}
+                  </View>
+                  <View style={styles.privacyCardContent}>
+                    <View style={styles.privacyCardHeader}>
+                      <Text style={[styles.privacyLabel, privacyMode === 'precise' && styles.privacyLabelSelected]}>
+                        Precise Location
+                      </Text>
+                      {privacyMode === 'precise' && (
+                        <View style={styles.defaultBadge}>
+                          <Text style={styles.defaultBadgeText}>DEFAULT</Text>
+                        </View>
+                      )}
+                    </View>
+                    <Text style={styles.privacyDesc}>
+                      Shares exact GPS coordinates for easy companion navigation.
+                    </Text>
+                  </View>
+                </TouchableOpacity>
 
-          {/* Actions */}
+                {/* Approximate Location Card */}
+                <TouchableOpacity
+                  style={[styles.privacyCard, privacyMode === 'approximate' && styles.privacyCardSelected]}
+                  activeOpacity={0.85}
+                  onPress={() => setPrivacyMode('approximate')}
+                >
+                  <View style={[styles.radioCircle, privacyMode === 'approximate' && styles.radioCircleSelected]}>
+                    {privacyMode === 'approximate' && <View style={styles.radioDot} />}
+                  </View>
+                  <View style={styles.privacyCardContent}>
+                    <View style={styles.privacyCardHeader}>
+                      <Text style={[styles.privacyLabel, privacyMode === 'approximate' && styles.privacyLabelSelected]}>
+                        Approximate Location
+                      </Text>
+                    </View>
+                    <Text style={styles.privacyDesc}>
+                      Hides your exact position within a ~1 km radius area for privacy.
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* 4. Clear Foreground-Only Tracking & Privacy Explanation */}
+            <View style={styles.privacyNotice}>
+              <Ionicons name="shield-checkmark" size={18} color="#0A84FF" style={{ marginRight: 10, marginTop: 1 }} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.privacyNoticeHeading}>Foreground Tracking Only</Text>
+                <Text style={styles.privacyNoticeText}>
+                  Foreground tracking only. Location updates while MaybeWe is open on your screen. You can stop sharing anytime. Coordinates are never permanently stored.
+                </Text>
+              </View>
+            </View>
+          </ScrollView>
+
+          {/* 5. Cancel and Share Location Buttons at Bottom */}
           <View style={styles.actionRow}>
             <TouchableOpacity style={styles.cancelBtn} activeOpacity={0.7} onPress={onClose}>
               <Text style={styles.cancelBtnText}>Cancel</Text>
@@ -255,10 +291,10 @@ export default function LiveLocationConsentModal({
               disabled={loading}
             >
               {loading ? (
-                <ActivityIndicator size="small" color="#FAF8F3" />
+                <ActivityIndicator size="small" color="#FFFFFF" />
               ) : (
                 <>
-                  <Ionicons name="navigate" size={15} color="#FAF8F3" style={{ marginRight: 6 }} />
+                  <Ionicons name="navigate" size={16} color="#FFFFFF" style={{ marginRight: 6 }} />
                   <Text style={styles.confirmBtnText}>Share Location</Text>
                 </>
               )}
@@ -273,185 +309,260 @@ export default function LiveLocationConsentModal({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
     justifyContent: 'flex-end',
   },
   sheetContainer: {
-    backgroundColor: '#FAF8F3',
+    backgroundColor: '#FFFFFF',
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
+    maxHeight: '90%',
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+    paddingBottom: 24,
+  },
+  scrollContent: {
     paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 36,
+    paddingTop: 8,
+    paddingBottom: 16,
   },
   dragHandle: {
-    width: 36,
+    width: 40,
     height: 4,
     borderRadius: 2,
-    backgroundColor: '#D7D2C8',
+    backgroundColor: '#CBD5E1',
     alignSelf: 'center',
-    marginBottom: 16,
+    marginTop: 10,
+    marginBottom: 8,
   },
   header: {
     alignItems: 'center',
-    marginBottom: 18,
+    marginBottom: 20,
+    paddingTop: 4,
   },
   iconCircle: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: '#171817',
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: '#EFF6FF',
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
   },
   title: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: '#171817',
+    fontSize: 20,
+    fontWeight: '800',
+    color: '#0F172A',
     letterSpacing: -0.3,
   },
   subtitle: {
     fontSize: 13,
-    color: '#8A867E',
+    color: '#64748B',
     marginTop: 4,
     textAlign: 'center',
+    lineHeight: 18,
   },
   targetHighlight: {
-    color: '#171817',
-    fontWeight: '600',
+    color: '#0A84FF',
+    fontWeight: '700',
   },
   section: {
-    marginBottom: 14,
+    marginBottom: 18,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
   },
   sectionTitle: {
     fontSize: 12,
     fontWeight: '700',
-    color: '#77766F',
-    textTransform: 'uppercase',
-    letterSpacing: 0.6,
-    marginBottom: 8,
+    color: '#64748B',
+    letterSpacing: 0.5,
+  },
+  sectionHelp: {
+    fontSize: 11,
+    color: '#94A3B8',
+    fontWeight: '500',
   },
   durationGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
+    justifyContent: 'space-between',
     gap: 8,
   },
   durationCard: {
-    flex: 1,
-    minWidth: '45%',
-    backgroundColor: '#F0ECE1',
-    borderWidth: 1,
-    borderColor: '#E2DCD1',
-    paddingVertical: 10,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  durationCardSelected: {
-    backgroundColor: '#171817',
-    borderColor: '#171817',
-  },
-  durationLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#171817',
-  },
-  durationLabelSelected: {
-    color: '#FAF8F3',
-    fontWeight: '700',
-  },
-  privacyBox: {
-    backgroundColor: '#F0ECE1',
+    width: '48%',
+    height: 48,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1.5,
+    borderColor: '#E2E8F0',
     borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#E2DCD1',
-    padding: 6,
-    gap: 4,
-  },
-  privacyRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 10,
-    borderRadius: 10,
+    justifyContent: 'center',
+    paddingHorizontal: 10,
   },
-  privacyRowSelected: {
+  durationCardSelected: {
+    backgroundColor: '#EFF6FF',
+    borderColor: '#0A84FF',
+  },
+  durationIndicator: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: 'transparent',
+    marginRight: 6,
+  },
+  durationIndicatorSelected: {
+    backgroundColor: '#0A84FF',
+  },
+  durationLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#334155',
+  },
+  durationLabelSelected: {
+    color: '#0A84FF',
+    fontWeight: '700',
+  },
+  privacyContainer: {
+    gap: 10,
+  },
+  privacyCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
     backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#C8B27A',
+    borderWidth: 1.5,
+    borderColor: '#E2E8F0',
+    borderRadius: 16,
+    padding: 14,
+  },
+  privacyCardSelected: {
+    backgroundColor: '#F8FAFC',
+    borderColor: '#0A84FF',
   },
   radioCircle: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    borderWidth: 1.5,
-    borderColor: '#8A867E',
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: '#94A3B8',
     alignItems: 'center',
     justifyContent: 'center',
+    marginTop: 2,
+  },
+  radioCircleSelected: {
+    borderColor: '#0A84FF',
   },
   radioDot: {
-    width: 9,
-    height: 9,
-    borderRadius: 4.5,
-    backgroundColor: '#171817',
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#0A84FF',
+  },
+  privacyCardContent: {
+    flex: 1,
+    marginLeft: 12,
+  },
+  privacyCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 2,
   },
   privacyLabel: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '700',
-    color: '#171817',
+    color: '#0F172A',
   },
   privacyLabelSelected: {
-    color: '#171817',
+    color: '#0A84FF',
+  },
+  defaultBadge: {
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+  },
+  defaultBadgeText: {
+    fontSize: 9,
+    fontWeight: '800',
+    color: '#0A84FF',
+    letterSpacing: 0.5,
   },
   privacyDesc: {
-    fontSize: 11,
-    color: '#8A867E',
+    fontSize: 12,
+    color: '#64748B',
+    lineHeight: 16,
     marginTop: 2,
   },
   privacyNotice: {
     flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F5F2EB',
-    padding: 10,
-    borderRadius: 10,
-    marginBottom: 20,
+    alignItems: 'flex-start',
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    padding: 14,
+    borderRadius: 14,
+    marginTop: 4,
+    marginBottom: 6,
+  },
+  privacyNoticeHeading: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#1E40AF',
+    marginBottom: 2,
   },
   privacyNoticeText: {
-    flex: 1,
     fontSize: 11,
-    color: '#65635C',
+    color: '#1E3A8A',
     lineHeight: 16,
   },
   actionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
   },
   cancelBtn: {
     flex: 1,
-    paddingVertical: 13,
+    paddingVertical: 14,
     borderRadius: 14,
-    backgroundColor: '#EBE6DC',
+    backgroundColor: '#F1F5F9',
     alignItems: 'center',
     justifyContent: 'center',
   },
   cancelBtnText: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '700',
-    color: '#171817',
+    color: '#475569',
   },
   confirmBtn: {
     flex: 2,
     flexDirection: 'row',
-    paddingVertical: 13,
+    paddingVertical: 14,
     borderRadius: 14,
-    backgroundColor: '#171817',
+    backgroundColor: '#0A84FF',
     alignItems: 'center',
     justifyContent: 'center',
+    shadowColor: '#0A84FF',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    elevation: 3,
   },
   confirmBtnText: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '700',
-    color: '#FAF8F3',
+    color: '#FFFFFF',
   },
 });

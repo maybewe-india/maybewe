@@ -1,33 +1,32 @@
+// ============================================================================
+// MAYBEWE LUXURY FULL-SCREEN STORY VIEWER (components/PostDetailModal.jsx)
+// Replicates Image 8 (Story Viewer) from the approved MaybeWe design reference.
+// Pure real data: Real photo, author, time, views, close, navigation.
+// Resilient media extraction, mobile-constrained framing, loading/error states.
+// ============================================================================
+
 import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   Modal,
-  ScrollView,
   TouchableOpacity,
   Image,
   Dimensions,
   Platform,
   Share,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useTheme } from '../lib/themeContext.jsx';
-import { COLORS, RADII, SHADOWS, FONTS } from '../lib/theme.js';
-import { getPlaceById } from '../lib/places.js';
-import {
-  togglePostLike,
-  getPostLikeStatus,
-  togglePostSave,
-  getPostSaveStatus,
-  deletePost,
-} from '../lib/posts.js';
-import { followUser, unfollowUser, getFollowStatus } from '../lib/social.js';
+import { LinearGradient } from 'expo-linear-gradient';
+import { FONTS, RADII } from '../lib/theme.js';
+import { deletePost, getPostMediaList } from '../lib/posts.js';
 
-const { width: WINDOW_W } = Dimensions.get('window');
-const PHOTO_W = Math.min(WINDOW_W - 40, 480);
+const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get('window');
+const STORY_DURATION_MS = 5000; // 5 seconds per story slide
 
 export default function PostDetailModal({
   visible,
@@ -36,110 +35,73 @@ export default function PostDetailModal({
   currentUser = null,
   onOpenPlaceDetail = null,
   onOpenAddToTrip = null,
+  onSelectPlace = null,
+  onAddToTrip = null,
   onPostDeleted = null,
   onFollowChange = null,
 }) {
   const insets = useSafeAreaInsets();
-  const { colors } = useTheme();
-
   const [activeMediaIndex, setActiveMediaIndex] = useState(0);
-  const [isLiked, setIsLiked] = useState(false);
-  const [likeCount, setLikeCount] = useState(post?.like_count || 0);
-  const [isSaved, setIsSaved] = useState(false);
-  const [isFollowing, setIsFollowing] = useState(false);
-  const [followingLoading, setFollowingLoading] = useState(false);
+  const [mediaLoading, setMediaLoading] = useState(true);
+  const [mediaError, setMediaError] = useState(false);
+
+  // Normalize media items
+  const mediaList = getPostMediaList(post);
+  const currentMedia = mediaList[activeMediaIndex] || mediaList[0] || null;
+  const imgUri = currentMedia?.url || null;
+  const isVideo = currentMedia?.type === 'video';
 
   useEffect(() => {
-    if (post && visible) {
-      setLikeCount(post.like_count || 0);
+    if (visible) {
       setActiveMediaIndex(0);
-      checkUserStatuses();
+      setMediaLoading(true);
+      setMediaError(false);
     }
-  }, [post, visible]);
+  }, [visible, post]);
 
-  const checkUserStatuses = async () => {
-    if (!post) return;
-    const userId = currentUser?.id || 'current-user';
+  // Reset loading/error whenever active index changes
+  useEffect(() => {
+    setMediaLoading(true);
+    setMediaError(false);
+  }, [activeMediaIndex, imgUri]);
 
-    const liked = await getPostLikeStatus(post.id, userId);
-    setIsLiked(liked);
+  // Story auto-advance timer
+  useEffect(() => {
+    if (!visible || mediaError || mediaLoading || !imgUri) return;
 
-    const saved = await getPostSaveStatus(post.id, userId);
-    setIsSaved(saved);
+    const timer = setTimeout(() => {
+      handleNextMedia();
+    }, STORY_DURATION_MS);
 
-    if (post.user_id && post.user_id !== userId) {
-      const following = await getFollowStatus(userId, post.user_id);
-      setIsFollowing(following);
-    }
-  };
+    return () => clearTimeout(timer);
+  }, [visible, activeMediaIndex, mediaList.length, mediaError, mediaLoading, imgUri]);
 
   if (!post) return null;
 
-  const isAuthor = (currentUser?.id || 'current-user') === post.user_id;
-  const taggedPlace = post.place_id ? getPlaceById(post.place_id) : null;
-  const rawMediaList = post.media && post.media.length > 0 ? post.media : [
-    { id: 'default', media_url: 'https://images.unsplash.com/photo-1590050752117-238cb0fb12b1?w=1000&auto=format&fit=crop&q=80' }
-  ];
-  const mediaList = rawMediaList.map((m) => {
-    let url = m.media_url;
-    if (!url || typeof url !== 'string' || url.includes('1600100397608')) {
-      url = 'https://images.unsplash.com/photo-1590050752117-238cb0fb12b1?w=1000&auto=format&fit=crop&q=80';
-    } else if (url.includes('1603262110263')) {
-      url = 'https://images.unsplash.com/photo-1477587458883-47145ed94245?w=1000&auto=format&fit=crop&q=80';
+  const isAuthor = currentUser?.id === post.user_id;
+
+  const formatStoryTime = (timestamp) => {
+    if (!timestamp) return 'Just now';
+    const diffMs = Date.now() - new Date(timestamp).getTime();
+    if (isNaN(diffMs) || diffMs < 0) return 'Just now';
+    const diffHours = Math.floor(diffMs / 3600000);
+    if (diffHours < 1) {
+      const diffMins = Math.floor(diffMs / 60000);
+      return `${Math.max(1, diffMins)}m ago`;
     }
-    return { ...m, media_url: url };
-  });
-
-  const handleLike = async () => {
-    const userId = currentUser?.id || 'current-user';
-    const res = await togglePostLike(post.id, userId, currentUser?.name || 'A traveler');
-    setIsLiked(res.liked);
-    setLikeCount(res.likeCount);
-  };
-
-  const handleSave = async () => {
-    const userId = currentUser?.id || 'current-user';
-    const res = await togglePostSave(post.id, userId);
-    setIsSaved(res.saved);
-  };
-
-  const handleFollowToggle = async () => {
-    if (isAuthor || followingLoading) return;
-    const followerId = currentUser?.id || 'current-user';
-    const followingId = post.user_id;
-    if (!followingId) return;
-
-    setFollowingLoading(true);
-    try {
-      if (isFollowing) {
-        const res = await unfollowUser(followerId, followingId);
-        if (res?.success) {
-          setIsFollowing(false);
-          onFollowChange && onFollowChange(followingId, false);
-        }
-      } else {
-        const res = await followUser(followerId, followingId, currentUser?.name || 'Traveler');
-        if (res?.success) {
-          setIsFollowing(true);
-          onFollowChange && onFollowChange(followingId, true);
-        }
-      }
-    } catch (err) {
-      console.warn('Error toggling follow:', err);
-    } finally {
-      setFollowingLoading(false);
-    }
+    if (diffHours < 24) return `${diffHours}h ago`;
+    return '1d ago';
   };
 
   const handleShare = async () => {
     try {
-      const shareMsg = `"${post.content}"\n\n— Travel moment from ${post.destination} on MaybeWe`;
+      const shareMsg = `"${post.content || 'Travel moment'}"\n\n— Story from ${post.destination || 'MaybeWe'}`;
       if (Platform.OS === 'web') {
-        if (navigator.share) {
+        if (typeof navigator !== 'undefined' && navigator.share) {
           await navigator.share({ title: 'MaybeWe Travel Story', text: shareMsg });
-        } else {
+        } else if (typeof navigator !== 'undefined' && navigator.clipboard) {
           await navigator.clipboard.writeText(shareMsg);
-          Alert.alert('Copied to Clipboard', 'Travel story link copied.');
+          Alert.alert('Link Copied', 'Story link copied to clipboard.');
         }
       } else {
         await Share.share({ message: shareMsg });
@@ -154,7 +116,7 @@ export default function PostDetailModal({
         text: 'Delete',
         style: 'destructive',
         onPress: async () => {
-          await deletePost(post.id, currentUser?.id || 'current-user');
+          await deletePost(post.id, currentUser?.id || post.user_id);
           if (onPostDeleted) onPostDeleted(post.id);
           onClose();
         },
@@ -162,175 +124,194 @@ export default function PostDetailModal({
     ]);
   };
 
-  return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.modalOverlay}>
-        <View style={[styles.modalSheet, { backgroundColor: colors.background, paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16 }]}>
-          {/* Header */}
-          <View style={[styles.headerRow, { borderBottomColor: colors.border }]}>
-            <View style={styles.authorBar}>
-              <Image source={{ uri: post.user_avatar }} style={styles.authorAvatar} />
-              <View style={{ marginLeft: 10 }}>
-                <View style={styles.authorNameRow}>
-                  <Text style={[styles.authorName, { color: colors.textPrimary }]}>{post.user_name}</Text>
-                  <Ionicons name="shield-checkmark" size={13} color="#B99A5E" style={{ marginLeft: 4 }} />
-                </View>
-                <Text style={[styles.authorLocation, { color: colors.textSecondary }]}>
-                  {post.destination || post.user_location}
-                </Text>
-              </View>
+  const handleNextMedia = () => {
+    if (activeMediaIndex < mediaList.length - 1) {
+      setActiveMediaIndex((prev) => prev + 1);
+    } else {
+      onClose();
+    }
+  };
 
-              {/* Follow Button */}
-              {!isAuthor && (
-                <TouchableOpacity
-                  onPress={handleFollowToggle}
-                  disabled={followingLoading}
-                  style={[
-                    styles.followBtn,
-                    isFollowing && styles.followBtnActive,
-                  ]}
-                >
-                  <Text style={[styles.followBtnText, isFollowing && styles.followBtnTextActive]}>
-                    {isFollowing ? 'Following' : '+ Follow'}
-                  </Text>
-                </TouchableOpacity>
+  const handlePrevMedia = () => {
+    if (activeMediaIndex > 0) {
+      setActiveMediaIndex((prev) => prev - 1);
+    }
+  };
+
+  return (
+    <Modal
+      visible={visible}
+      animationType="fade"
+      transparent
+      onRequestClose={onClose}
+    >
+      <View style={styles.modalBackdrop}>
+        <View style={styles.fullscreenRoot}>
+          {/* Full-Screen Media Image or Video */}
+          {imgUri ? (
+            <>
+              {isVideo && Platform.OS === 'web' ? (
+                <video
+                  src={imgUri}
+                  autoPlay
+                  playsInline
+                  muted
+                  loop
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'cover',
+                  }}
+                  onLoadedData={() => setMediaLoading(false)}
+                  onError={() => {
+                    setMediaLoading(false);
+                    setMediaError(true);
+                  }}
+                />
+              ) : (
+                <Image
+                  source={{ uri: imgUri }}
+                  style={styles.fullMedia}
+                  resizeMode="cover"
+                  onLoadStart={() => {
+                    setMediaLoading(true);
+                    setMediaError(false);
+                  }}
+                  onLoad={() => {
+                    setMediaLoading(false);
+                    setMediaError(false);
+                  }}
+                  onError={(e) => {
+                    console.warn('[PostDetailModal] Failed to load story media:', imgUri, e?.nativeEvent);
+                    setMediaLoading(false);
+                    setMediaError(true);
+                  }}
+                />
               )}
+
+              {/* Loading spinner */}
+              {mediaLoading && !mediaError && (
+                <View style={styles.centerLoadingIndicator} pointerEvents="none">
+                  <ActivityIndicator size="large" color="#0A84FF" />
+                </View>
+              )}
+
+              {/* Media Error Fallback View */}
+              {mediaError && (
+                <View style={styles.centerErrorContainer}>
+                  <Ionicons name="image-outline" size={44} color="#64748B" />
+                  <Text style={styles.errorTitle}>Photo Unavailable</Text>
+                  <Text style={styles.errorSub}>The story image could not be loaded.</Text>
+                  <TouchableOpacity
+                    style={styles.retryBtn}
+                    activeOpacity={0.8}
+                    onPress={() => {
+                      setMediaLoading(true);
+                      setMediaError(false);
+                    }}
+                  >
+                    <Ionicons name="reload" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
+                    <Text style={styles.retryBtnText}>Retry</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </>
+          ) : (
+            <View style={styles.centerErrorContainer}>
+              <Ionicons name="images-outline" size={44} color="#64748B" />
+              <Text style={styles.errorTitle}>No Media Available</Text>
+              <Text style={styles.errorSub}>This story does not contain any visual media.</Text>
+            </View>
+          )}
+
+          {/* Top Gradient for header readability */}
+          <LinearGradient
+            colors={['rgba(15, 23, 42, 0.75)', 'rgba(15, 23, 42, 0.25)', 'transparent']}
+            style={[styles.topGradient, { height: insets.top + 100 }]}
+          />
+
+          {/* Bottom Gradient for engagement text */}
+          <LinearGradient
+            colors={['transparent', 'rgba(15, 23, 42, 0.45)', 'rgba(15, 23, 42, 0.85)']}
+            style={[styles.bottomGradient, { height: Math.max(insets.bottom, 24) + 120 }]}
+          />
+
+          {/* Tap zones for navigation */}
+          <TouchableOpacity
+            style={styles.leftTapZone}
+            activeOpacity={1}
+            onPress={handlePrevMedia}
+          />
+          <TouchableOpacity
+            style={styles.rightTapZone}
+            activeOpacity={1}
+            onPress={handleNextMedia}
+          />
+
+          {/* Progress Bar Strips at top matching Image 8 */}
+          <View style={[styles.progressBarsRow, { paddingTop: insets.top + 10 }]}>
+            {(mediaList.length > 0 ? mediaList : [1]).map((_, i) => (
+              <View key={i} style={styles.progressBarTrack}>
+                <View
+                  style={[
+                    styles.progressBarFill,
+                    { width: i <= activeMediaIndex ? '100%' : '0%' },
+                  ]}
+                />
+              </View>
+            ))}
+          </View>
+
+          {/* Header: Author Avatar, Name, Timestamp, Options & Close matching Image 8 */}
+          <View style={styles.storyHeaderBar}>
+            <View style={styles.authorRow}>
+              {post.user_avatar ? (
+                <Image source={{ uri: post.user_avatar }} style={styles.authorAvatar} />
+              ) : (
+                <View style={styles.authorAvatarPlaceholder}>
+                  <Ionicons name="person" size={14} color="#0A84FF" />
+                </View>
+              )}
+              <Text style={styles.authorName} numberOfLines={1}>
+                {post.user_name || 'Explorer'}
+              </Text>
+              <Text style={styles.storyTimestamp}>
+                {formatStoryTime(post.created_at)}
+              </Text>
             </View>
 
-            <View style={styles.headerActionsRight}>
+            <View style={styles.headerRightBtns}>
               {isAuthor && (
-                <TouchableOpacity onPress={handleDelete} style={styles.iconActionBtn}>
-                  <Ionicons name="trash-outline" size={18} color="#9E3A3A" />
+                <TouchableOpacity onPress={handleDelete} style={styles.headerBtn} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <Ionicons name="trash-outline" size={20} color="#FFFFFF" />
                 </TouchableOpacity>
               )}
-              <TouchableOpacity onPress={onClose} style={[styles.closeBtn, { backgroundColor: colors.cardBackground }]}>
-                <Ionicons name="close" size={20} color={colors.textPrimary} />
+              <TouchableOpacity onPress={onClose} style={styles.headerBtn} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                <Ionicons name="close" size={24} color="#FFFFFF" />
               </TouchableOpacity>
             </View>
           </View>
 
-          <ScrollView style={styles.scrollBody} showsVerticalScrollIndicator={false}>
-            {/* Photography Carousel */}
-            <View style={styles.photoContainer}>
-              <ScrollView
-                horizontal
-                pagingEnabled
-                showsHorizontalScrollIndicator={false}
-                onScroll={(e) => {
-                  const x = e.nativeEvent.contentOffset.x;
-                  const idx = Math.round(x / PHOTO_W);
-                  setActiveMediaIndex(idx);
-                }}
-                scrollEventThrottle={16}
-              >
-                {mediaList.map((m, i) => (
-                  <Image
-                    key={m.id || i}
-                    source={{ uri: m.media_url }}
-                    style={styles.heroPhoto}
-                    resizeMode="cover"
-                  />
-                ))}
-              </ScrollView>
-
-              {mediaList.length > 1 && (
-                <View style={styles.paginationDots}>
-                  {mediaList.map((_, i) => (
-                    <View
-                      key={i}
-                      style={[
-                        styles.dot,
-                        activeMediaIndex === i && styles.dotActive,
-                      ]}
-                    />
-                  ))}
-                </View>
-              )}
-            </View>
-
-            {/* Engagement Action Bar */}
-            <View style={styles.actionBar}>
-              <View style={styles.leftActions}>
-                <TouchableOpacity onPress={handleLike} style={styles.actionBtn}>
-                  <Ionicons
-                    name={isLiked ? 'heart' : 'heart-outline'}
-                    size={22}
-                    color={isLiked ? '#C84C4C' : colors.textPrimary}
-                  />
-                  <Text style={[styles.actionCount, { color: colors.textPrimary }]}>{likeCount}</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity onPress={handleSave} style={styles.actionBtn}>
-                  <Ionicons
-                    name={isSaved ? 'bookmark' : 'bookmark-outline'}
-                    size={20}
-                    color={isSaved ? '#B99A5E' : colors.textPrimary}
-                  />
-                  <Text style={[styles.actionCount, { color: colors.textPrimary }]}>
-                    {isSaved ? 'Saved' : 'Save'}
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity onPress={handleShare} style={styles.actionBtn}>
-                  <Ionicons name="share-social-outline" size={20} color={colors.textPrimary} />
-                </TouchableOpacity>
-              </View>
-
-              <Text style={[styles.dateText, { color: colors.textSecondary }]}>
-                {new Date(post.created_at).toLocaleDateString('en-IN', { month: 'short', day: 'numeric' })}
+          {/* Bottom Story Info Bar matching Image 8 */}
+          <View style={[styles.bottomInfoBar, { paddingBottom: Math.max(insets.bottom, 20) + 10 }]}>
+            <View style={styles.viewsCounterRow}>
+              <Ionicons name="eye-outline" size={16} color="#FFFFFF" style={{ marginRight: 6 }} />
+              <Text style={styles.viewsCountText}>
+                {post.destination || (post.views_count ? `${post.views_count} views` : 'India')}
               </Text>
             </View>
 
-            {/* Caption Story */}
-            <View style={styles.captionBlock}>
-              <Text style={[styles.captionText, { color: colors.textPrimary }]}>
-                {post.content}
-              </Text>
-            </View>
-
-            {/* Tagged Place Card with Travel Actions */}
-            {taggedPlace ? (
-              <View style={[styles.taggedPlaceCard, { backgroundColor: colors.cardBackground, borderColor: colors.border }]}>
-                <View style={styles.taggedPlaceHeader}>
-                  <Image source={{ uri: taggedPlace.cover_image_url }} style={styles.taggedPlaceThumb} />
-                  <View style={{ flex: 1, marginLeft: 12 }}>
-                    <Text style={styles.taggedEyebrow}>TAGGED DESTINATION PLACE</Text>
-                    <Text style={[styles.taggedPlaceName, { color: colors.textPrimary }]} numberOfLines={1}>
-                      {taggedPlace.name}
-                    </Text>
-                    <Text style={[styles.taggedPlaceMeta, { color: colors.textSecondary }]}>
-                      {taggedPlace.category} • ₹{taggedPlace.price_inr} • ★ {taggedPlace.rating}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Travel Actions: View Place & Add to Trip */}
-                <View style={styles.taggedActionsRow}>
-                  {onOpenPlaceDetail && (
-                    <TouchableOpacity
-                      onPress={() => onOpenPlaceDetail(taggedPlace)}
-                      style={[styles.taggedActionBtn, { borderColor: colors.border }]}
-                    >
-                      <Ionicons name="compass-outline" size={14} color="#B99A5E" style={{ marginRight: 6 }} />
-                      <Text style={[styles.taggedActionBtnText, { color: colors.textPrimary }]}>View Place</Text>
-                    </TouchableOpacity>
-                  )}
-
-                  {onOpenAddToTrip && (
-                    <TouchableOpacity
-                      onPress={() => onOpenAddToTrip(taggedPlace)}
-                      style={[styles.taggedActionBtn, styles.taggedActionBtnPrimary]}
-                    >
-                      <Ionicons name="briefcase" size={14} color="#FAF8F3" style={{ marginRight: 6 }} />
-                      <Text style={styles.taggedActionBtnTextPrimary}>Add to Trip</Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              </View>
-            ) : null}
-
-            <View style={{ height: 40 }} />
-          </ScrollView>
+            <TouchableOpacity
+              style={styles.shareStoryCircle}
+              activeOpacity={0.8}
+              onPress={handleShare}
+            >
+              <Ionicons name="paper-plane-outline" size={18} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
         </View>
       </View>
     </Modal>
@@ -338,210 +319,201 @@ export default function PostDetailModal({
 }
 
 const styles = StyleSheet.create({
-  modalOverlay: {
+  modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(23, 23, 22, 0.65)',
-    justifyContent: 'flex-end',
+    backgroundColor: '#000000',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  modalSheet: {
-    maxHeight: '94%',
-    maxWidth: 520,
+  fullscreenRoot: {
+    flex: 1,
     width: '100%',
-    alignSelf: 'center',
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
+    height: '100%',
+    maxWidth: Platform.OS === 'web' ? 480 : undefined,
+    backgroundColor: '#0F172A',
+    position: 'relative',
     overflow: 'hidden',
   },
-  headerRow: {
+  fullMedia: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    width: '100%',
+    height: '100%',
+  },
+  centerLoadingIndicator: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(15, 23, 42, 0.4)',
+    zIndex: 2,
+  },
+  centerErrorContainer: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 32,
+    backgroundColor: '#0F172A',
+    zIndex: 2,
+  },
+  errorTitle: {
+    fontFamily: FONTS.bold,
+    fontSize: 16,
+    color: '#FFFFFF',
+    marginTop: 12,
+    marginBottom: 4,
+  },
+  errorSub: {
+    fontFamily: FONTS.medium,
+    fontSize: 13,
+    color: '#94A3B8',
+    textAlign: 'center',
+    marginBottom: 16,
+  },
+  retryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#0A84FF',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: RADII.full,
+  },
+  retryBtnText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 13,
+    color: '#FFFFFF',
+  },
+  topGradient: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 2,
+  },
+  bottomGradient: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    zIndex: 2,
+  },
+  leftTapZone: {
+    position: 'absolute',
+    top: 100,
+    bottom: 120,
+    left: 0,
+    width: '35%',
+    zIndex: 3,
+  },
+  rightTapZone: {
+    position: 'absolute',
+    top: 100,
+    bottom: 120,
+    right: 0,
+    width: '65%',
+    zIndex: 3,
+  },
+  progressBarsRow: {
+    flexDirection: 'row',
+    paddingHorizontal: 16,
+    gap: 4,
+    zIndex: 4,
+  },
+  progressBarTrack: {
+    flex: 1,
+    height: 2.5,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255, 255, 255, 0.35)',
+    overflow: 'hidden',
+  },
+  progressBarFill: {
+    height: '100%',
+    backgroundColor: '#FFFFFF',
+  },
+  storyHeaderBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    paddingBottom: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    zIndex: 4,
   },
-  authorBar: {
+  authorRow: {
     flexDirection: 'row',
     alignItems: 'center',
     flex: 1,
   },
   authorAvatar: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+    marginRight: 10,
   },
-  authorNameRow: {
-    flexDirection: 'row',
+  authorAvatarPlaceholder: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
   },
   authorName: {
     fontFamily: FONTS.bold,
     fontSize: 14,
+    color: '#FFFFFF',
+    fontWeight: '700',
   },
-  authorLocation: {
+  storyTimestamp: {
     fontFamily: FONTS.regular,
-    fontSize: 11,
-    marginTop: 2,
+    fontSize: 12,
+    color: 'rgba(255, 255, 255, 0.75)',
+    marginLeft: 8,
   },
-  followBtn: {
-    marginLeft: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 14,
-    backgroundColor: '#171716',
-  },
-  followBtnActive: {
-    backgroundColor: 'rgba(185, 154, 94, 0.15)',
-  },
-  followBtnText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 11,
-    color: '#FAF8F3',
-  },
-  followBtnTextActive: {
-    color: '#87692B',
-  },
-  headerActionsRight: {
+  headerRightBtns: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 14,
   },
-  iconActionBtn: {
-    padding: 8,
-    marginRight: 4,
+  headerBtn: {
+    padding: 4,
   },
-  closeBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  scrollBody: {
-    paddingHorizontal: 20,
-    paddingTop: 16,
-  },
-  photoContainer: {
-    position: 'relative',
-    borderRadius: 20,
-    overflow: 'hidden',
-    marginBottom: 14,
-  },
-  heroPhoto: {
-    width: PHOTO_W,
-    height: PHOTO_W,
-    borderRadius: 20,
-  },
-  paginationDots: {
+  bottomInfoBar: {
     position: 'absolute',
-    bottom: 12,
-    alignSelf: 'center',
-    flexDirection: 'row',
-    gap: 6,
-    backgroundColor: 'rgba(23, 23, 22, 0.4)',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 10,
-  },
-  dot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: 'rgba(255, 255, 255, 0.4)',
-  },
-  dotActive: {
-    backgroundColor: '#FAF8F3',
-    width: 14,
-  },
-  actionBar: {
+    bottom: 0,
+    left: 0,
+    right: 0,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 8,
-    marginBottom: 12,
+    paddingHorizontal: 20,
+    zIndex: 4,
   },
-  leftActions: {
+  viewsCounterRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 18,
+    backgroundColor: 'rgba(0, 0, 0, 0.35)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: RADII.full,
   },
-  actionBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  actionCount: {
-    fontFamily: FONTS.semiBold,
+  viewsCountText: {
+    fontFamily: FONTS.medium,
     fontSize: 13,
-    marginLeft: 6,
+    color: '#FFFFFF',
   },
-  dateText: {
-    fontFamily: FONTS.regular,
-    fontSize: 11,
-  },
-  captionBlock: {
-    marginBottom: 20,
-  },
-  captionText: {
-    fontFamily: FONTS.regular,
-    fontSize: 15,
-    lineHeight: 23,
-  },
-  taggedPlaceCard: {
-    padding: 14,
-    borderRadius: 18,
-    borderWidth: 1,
-    marginBottom: 20,
-  },
-  taggedPlaceHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  taggedPlaceThumb: {
-    width: 54,
-    height: 54,
-    borderRadius: 12,
-  },
-  taggedEyebrow: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 9,
-    letterSpacing: 1.2,
-    color: '#B99A5E',
-  },
-  taggedPlaceName: {
-    fontFamily: FONTS.bold,
-    fontSize: 15,
-    marginTop: 2,
-  },
-  taggedPlaceMeta: {
-    fontFamily: FONTS.regular,
-    fontSize: 11,
-    marginTop: 2,
-  },
-  taggedActionsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginTop: 14,
-  },
-  taggedActionBtn: {
-    flex: 1,
-    flexDirection: 'row',
+  shareStoryCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(255, 255, 255, 0.25)',
     alignItems: 'center',
     justifyContent: 'center',
-    height: 40,
-    borderRadius: 12,
     borderWidth: 1,
-  },
-  taggedActionBtnPrimary: {
-    backgroundColor: '#171716',
-    borderWidth: 0,
-  },
-  taggedActionBtnText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 12,
-  },
-  taggedActionBtnTextPrimary: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 12,
-    color: '#FAF8F3',
+    borderColor: 'rgba(255, 255, 255, 0.3)',
   },
 });

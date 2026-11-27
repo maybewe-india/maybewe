@@ -93,6 +93,18 @@ export async function logNotificationEvent({
     return { success: false, error: 'Missing targetUserId or type' };
   }
 
+  // Never send an actor-triggered notification to the actor themselves
+  const SELF_BLOCKED_TYPES = [
+    'trip_join_request',
+    'trip_join_accepted',
+    'hangout_invitation',
+    'match_request',
+    'follow',
+  ];
+  if (rawActorId && targetUserId === rawActorId && SELF_BLOCKED_TYPES.includes(type)) {
+    return { success: false, error: 'Cannot send this notification to yourself' };
+  }
+
   // 1. Check user notification preferences for delivery filter
   let isDeliveryMuted = false;
   try {
@@ -103,7 +115,7 @@ export async function logNotificationEvent({
       isDeliveryMuted = true;
     } else if (['hangout_invitation', 'hangout_invite', 'hangout_join', 'hangout_vote', 'hangout_finalized', 'hangout_schedule_update'].includes(type) && !prefs.hangouts_enabled) {
       isDeliveryMuted = true;
-    } else if (['trip_collaboration', 'trip_share', 'place_suggestion'].includes(type) && !prefs.trips_enabled) {
+    } else if (['trip_collaboration', 'trip_share', 'trip_join_request', 'trip_join_accepted', 'trip_cancelled', 'place_suggestion'].includes(type) && !prefs.trips_enabled) {
       isDeliveryMuted = true;
     } else if (['post_interaction', 'like', 'comment', 'follow'].includes(type) && !prefs.social_enabled) {
       isDeliveryMuted = true;
@@ -148,15 +160,22 @@ export async function logNotificationEvent({
     const validEntityId = targetEntityId && isValidUUID(targetEntityId) ? targetEntityId : null;
 
     try {
-      // 2a. Duplicate Prevention Check (60s suppression window)
+      // 2a. Duplicate Prevention Check
+      // For trip_join_request, prevent duplicate unread notifications for the same (recipient, actor, trip)
+      // even across retries or type fallback ('trip_collaboration').
+      const isTripJoinReq = type === 'trip_join_request';
       const sixtySecsAgo = new Date(Date.now() - 60000).toISOString();
       let dupQuery = supabase
         .from('app_notifications')
-        .select('id, created_at, title, message')
+        .select('id, created_at, title, message, type, data')
         .eq('user_id', targetUserId)
-        .eq('type', type)
-        .eq('is_read', false)
-        .gt('created_at', sixtySecsAgo);
+        .eq('is_read', false);
+
+      if (isTripJoinReq) {
+        dupQuery = dupQuery.in('type', ['trip_join_request', 'trip_collaboration']);
+      } else {
+        dupQuery = dupQuery.eq('type', type).gt('created_at', sixtySecsAgo);
+      }
 
       if (validEntityId) {
         dupQuery = dupQuery.eq('entity_id', validEntityId);
@@ -175,24 +194,51 @@ export async function logNotificationEvent({
         };
       }
 
-      // 2b. Database Insert
-      const { data: inserted, error: insertErr } = await supabase
-        .from('app_notifications')
-        .insert([
-          {
-            user_id: targetUserId,
-            recipient_id: targetUserId,
-            actor_id: effectiveActorId,
-            type,
-            entity_id: validEntityId,
-            title: defaultTitle,
-            message: notification.message,
-            data: notification.data,
-            is_read: false,
-          },
-        ])
-        .select()
-        .single();
+      // 2b. Database Insert (with graceful fallback if migration 31 constraint is not yet applied)
+      // IMPORTANT: Cross-user notifications (targetUserId !== effectiveActorId) must NOT chain .select().single(),
+      // because app_notifications SELECT RLS only allows reading own rows (auth.uid() = user_id OR recipient_id),
+      // so RETURNING * would fail with 42501 RLS violation even when INSERT WITH CHECK passes.
+      const isSelfNotification = Boolean(effectiveActorId && targetUserId === effectiveActorId);
+      const insertRow = {
+        user_id: targetUserId,
+        recipient_id: targetUserId,
+        actor_id: effectiveActorId,
+        type,
+        entity_id: validEntityId,
+        title: defaultTitle,
+        message: notification.message,
+        data: {
+          ...notification.data,
+          sub_type: notification.data?.sub_type || type,
+        },
+        is_read: false,
+      };
+
+      const insertQuery = supabase.from('app_notifications').insert([insertRow]);
+      let { data: inserted, error: insertErr } = isSelfNotification
+        ? await insertQuery.select().single()
+        : await insertQuery;
+
+      // If remote DB has older app_notifications_type_check without trip_join_request / trip_join_accepted / trip_cancelled,
+      // fallback to 'trip_collaboration' while preserving data.sub_type so host still receives the real persistent notification.
+      if (
+        insertErr &&
+        insertErr.code === '23514' &&
+        ['trip_join_request', 'trip_join_accepted', 'trip_cancelled'].includes(type)
+      ) {
+        const fallbackQuery = supabase
+          .from('app_notifications')
+          .insert([{ ...insertRow, type: 'trip_collaboration' }]);
+        const fallbackRes = isSelfNotification
+          ? await fallbackQuery.select().single()
+          : await fallbackQuery;
+        inserted = fallbackRes.data;
+        insertErr = fallbackRes.error;
+        if (!insertErr) {
+          notification.type = 'trip_collaboration';
+          notification.data = insertRow.data;
+        }
+      }
 
       if (insertErr) {
         console.warn('Supabase notification insert error:', insertErr);
@@ -663,6 +709,76 @@ export async function notifyTripCollaboration({ recipientId, actorId, actorName,
     title: 'Trip Collaboration',
     message: `${actorName} shared an itinerary update for ${tripDestination}.`,
     data: { trip_id: tripId, destination: tripDestination, route: '/(tabs)/trips' },
+  });
+}
+
+export async function notifyTripJoinRequest({
+  recipientId,
+  requesterId,
+  requesterName,
+  tripId,
+  tripTitle,
+  destination = '',
+  matchId = null,
+}) {
+  const destSuffix = destination && !String(tripTitle || '').toLowerCase().includes(String(destination).toLowerCase())
+    ? ` (${destination})`
+    : '';
+  return logNotificationEvent({
+    userId: recipientId,
+    actorId: requesterId,
+    type: 'trip_join_request',
+    entityId: tripId,
+    title: 'New Trip Join Request 🎒',
+    message: `${requesterName} requested to join "${tripTitle}"${destSuffix}.`,
+    data: {
+      sub_type: 'trip_join_request',
+      trip_id: tripId,
+      trip_title: tripTitle,
+      destination,
+      match_id: matchId,
+      requester_id: requesterId,
+      requester_name: requesterName,
+      route: `/trips/${tripId}`,
+    },
+  });
+}
+
+export async function notifyTripJoinAccepted({
+  recipientId,
+  hostId,
+  hostName,
+  tripId,
+  tripTitle,
+  destination = '',
+}) {
+  return logNotificationEvent({
+    userId: recipientId,
+    actorId: hostId,
+    type: 'trip_join_accepted',
+    entityId: tripId,
+    title: 'Trip Request Accepted! 🎉',
+    message: `${hostName} accepted your request to join "${tripTitle}". Welcome to the travel group!`,
+    data: {
+      sub_type: 'trip_join_accepted',
+      trip_id: tripId,
+      trip_title: tripTitle,
+      destination,
+      host_id: hostId,
+      route: `/trips/${tripId}`,
+    },
+  });
+}
+
+export async function notifyTripCancelled({ recipientId, hostId, hostName, tripId, tripTitle, reason }) {
+  return logNotificationEvent({
+    userId: recipientId,
+    actorId: hostId,
+    type: 'trip_cancelled',
+    entityId: tripId,
+    title: 'Trip Cancelled ⚠️',
+    message: `The trip "${tripTitle}" has been cancelled by ${hostName}. Reason: ${reason || 'No reason provided'}`,
+    data: { trip_id: tripId, trip_title: tripTitle, host_id: hostId, reason, route: '/(tabs)/trips' },
   });
 }
 

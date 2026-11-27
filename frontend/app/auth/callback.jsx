@@ -12,6 +12,7 @@ import * as Linking from 'expo-linking';
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import { useAuth } from '../../lib/authContext';
+import { getOnboardingProgress } from '../../lib/onboardingService';
 import { RADII } from '../../lib/theme';
 
 export default function AuthCallbackScreen() {
@@ -68,6 +69,13 @@ export default function AuthCallbackScreen() {
       if (hasNavigatedRef.current) return;
       hasNavigatedRef.current = true;
       setStatus('success');
+
+      // Ensure incomplete users finish the 5-step onboarding before verification/Home
+      const onboardingProgress = getOnboardingProgress(profile);
+      if (onboardingProgress.needsOnboarding) {
+        router.replace('/(auth)/onboarding');
+        return;
+      }
 
       // Navigate based on verified identity status
       if (profile.verification_status === 'verified') {

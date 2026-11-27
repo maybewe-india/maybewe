@@ -356,13 +356,40 @@ export async function updateMatchStatus(matchId, newStatus, currentUserId, sende
         return { success: false, error: 'You cannot accept your own connection request.' };
       }
 
-      // 2. Perform status update in Supabase
-      const { data, error } = await supabase
-        .from('matches')
-        .update({ status: newStatus })
-        .eq('id', matchId)
-        .select()
-        .single();
+      // 2. Perform status update in Supabase via secure RPC (with pre-migration fallback)
+      let data = null;
+      let error = null;
+
+      if (typeof supabase.rpc === 'function') {
+        const rpcRes = await supabase.rpc('respond_to_direct_match', {
+          p_match_id: matchId,
+          p_status: newStatus,
+        });
+        if (!rpcRes.error) {
+          data = Array.isArray(rpcRes.data) ? rpcRes.data[0] : rpcRes.data;
+        } else {
+          const msg = String(rpcRes.error.message || '').toLowerCase();
+          const isMissingRpc =
+            rpcRes.error.code === '42883' ||
+            rpcRes.error.code === 'PGRST202' ||
+            msg.includes('could not find the function') ||
+            msg.includes('does not exist');
+          if (!isMissingRpc) {
+            error = rpcRes.error;
+          }
+        }
+      }
+
+      if (!data && !error) {
+        const directRes = await supabase
+          .from('matches')
+          .update({ status: newStatus })
+          .eq('id', matchId)
+          .select()
+          .single();
+        data = directRes.data;
+        error = directRes.error;
+      }
 
       if (error) {
         console.warn('Supabase match update error:', error);

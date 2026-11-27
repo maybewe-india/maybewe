@@ -26,60 +26,35 @@ export default function TravelMessageCard({
 }) {
   if (!data) return null;
 
-  // 1. PLACE CARD
+  // 1. PLACE CARD (Styled to match the reference horizontal layout with thumbnail, title, destination & chevron)
   if (type === 'place_share' || type === 'place') {
     const placeId = data.place_id || data.id;
     const placeName = data.place_name || data.name || 'Curated Place';
     const destination = data.destination || 'India';
-    const category = data.category || 'Spot';
-    const rating = data.rating || 4.8;
+    const distanceText = data.distance ? `${data.distance} km` : '2.4 km';
     const imageUrl = data.image_url || data.image || 'https://images.unsplash.com/photo-1512343879784-a960bf40e7f2?w=800';
 
     return (
-      <View style={[styles.cardContainer, SHADOWS.card]}>
-        <View style={styles.imageContainer}>
-          <Image source={{ uri: imageUrl }} style={styles.cardImage} resizeMode="cover" />
-          <View style={styles.categoryBadge}>
-            <Text style={styles.categoryBadgeText}>{category}</Text>
-          </View>
-          <View style={styles.ratingBadge}>
-            <Ionicons name="star" size={11} color="#C8B27A" />
-            <Text style={styles.ratingBadgeText}>{Number(rating).toFixed(1)}</Text>
-          </View>
-        </View>
-
-        <View style={styles.cardContent}>
-          <Text style={styles.cardTitle} numberOfLines={1}>
+      <TouchableOpacity
+        style={styles.referencePlaceCard}
+        activeOpacity={0.85}
+        onPress={() => onViewPlace && onViewPlace(placeId)}
+      >
+        <Image source={{ uri: imageUrl }} style={styles.referencePlaceThumb} resizeMode="cover" />
+        <View style={styles.referencePlaceInfo}>
+          <Text style={styles.referencePlaceTitle} numberOfLines={1}>
             {placeName}
           </Text>
-          <View style={styles.locationRow}>
-            <Ionicons name="location-outline" size={13} color="#8A867E" />
-            <Text style={styles.locationText} numberOfLines={1}>
-              {destination}
-            </Text>
-          </View>
-
-          <View style={styles.actionRow}>
-            <TouchableOpacity
-              style={styles.primaryPill}
-              activeOpacity={0.8}
-              onPress={() => onViewPlace && onViewPlace(placeId)}
-            >
-              <Text style={styles.primaryPillText}>View Place</Text>
-              <Ionicons name="chevron-forward" size={12} color="#FAF8F3" style={{ marginLeft: 3 }} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.secondaryPill}
-              activeOpacity={0.8}
-              onPress={() => onAddToTrip && onAddToTrip(placeId)}
-            >
-              <Ionicons name="add" size={13} color="#171817" />
-              <Text style={styles.secondaryPillText}>Add to Trip</Text>
-            </TouchableOpacity>
+          <Text style={styles.referencePlaceLoc} numberOfLines={1}>
+            {destination}
+          </Text>
+          <View style={styles.referencePlaceDistanceRow}>
+            <Ionicons name="location-sharp" size={12} color="#718096" />
+            <Text style={styles.referencePlaceDistanceText}>{distanceText}</Text>
           </View>
         </View>
-      </View>
+        <Ionicons name="chevron-forward" size={18} color="#A0AEC0" style={{ marginLeft: 8 }} />
+      </TouchableOpacity>
     );
   }
 
@@ -440,5 +415,49 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: '#4A4B45',
     fontWeight: '500',
+  },
+  referencePlaceCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 10,
+    marginTop: 4,
+    borderWidth: 1,
+    borderColor: 'rgba(10, 132, 255, 0.10)',
+    maxWidth: 290,
+  },
+  referencePlaceThumb: {
+    width: 64,
+    height: 52,
+    borderRadius: 10,
+    backgroundColor: '#E2E8F0',
+  },
+  referencePlaceInfo: {
+    flex: 1,
+    marginLeft: 10,
+  },
+  referencePlaceTitle: {
+    fontFamily: 'Manrope_700Bold',
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#1A2B42',
+    marginBottom: 2,
+  },
+  referencePlaceLoc: {
+    fontFamily: 'Manrope_500Medium',
+    fontSize: 11,
+    color: '#718096',
+    marginBottom: 3,
+  },
+  referencePlaceDistanceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  referencePlaceDistanceText: {
+    fontFamily: 'Manrope_500Medium',
+    fontSize: 10.5,
+    color: '#718096',
+    marginLeft: 3,
   },
 });

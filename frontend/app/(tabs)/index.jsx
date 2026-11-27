@@ -13,9 +13,12 @@ import {
   Modal,
   TextInput,
   Pressable,
+  Alert,
+  Linking,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
+import Svg, { Path, Defs, LinearGradient as SvgGradient, Stop, Circle } from 'react-native-svg';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
@@ -29,6 +32,7 @@ import { POPULAR_PLACES, DESTINATION_IMAGES } from '../../lib/demoData';
 import { formatTripDateRangeIN } from '../../lib/indiaData';
 import FilterChip from '../../components/ui/FilterChip';
 import Avatar from '../../components/ui/Avatar';
+import MaybeWeBrandLogo from '../../components/ui/MaybeWeBrandLogo';
 import SkeletonCard from '../../components/ui/SkeletonCard';
 import PrimaryButton from '../../components/ui/PrimaryButton';
 import GlassCard from '../../components/ui/GlassCard';
@@ -46,46 +50,23 @@ import {
 } from '../../data/indiaDestinations';
 import { supabase, isSupabaseConfigured, isValidUUID } from '../../lib/supabaseClient';
 import { getOrCreateHangoutChat } from '../../lib/groupChat';
+import { getPlaces } from '../../lib/places';
+import { fetchUserHangouts, fetchDiscoverHangouts, addHangoutMember } from '../../lib/hangouts';
+import CreateHangoutModal from '../../components/CreateHangoutModal';
+import PlaceDetailModal from '../../components/PlaceDetailModal';
+import HangoutDetailModal from '../../components/HangoutDetailModal';
 
 const PREFERENCE_CHIPS = ['All', 'Adventure', 'Beach', 'Food', 'Culture', 'Mountains', 'Nature'];
 const FAMOUS_CATEGORIES = ['All', 'Heritage & Forts', 'Temples & Spiritual', 'Wonders & Nature'];
-const HERO_IMAGE = require('../../assets/images/dest_kashmir.jpg');
+const MAYBEWE_LOGO_CHARCOAL = require('../../assets/images/maybewe_horizontal_logo_charcoal.png');
+const MAYBEWE_LOGO_WHITE = require('../../assets/images/maybewe_horizontal_logo.png');
 
-// Floating Luxury Action Rail Configuration
-const LUXURY_ACTION_RAIL = [
-  {
-    id: 'plan_trip',
-    title: 'Plan a Trip',
-    subtitle: 'Post your dates',
-    icon: 'airplane-outline',
-    route: '/(tabs)/trips',
-    accent: '#B99A5E',
-  },
-  {
-    id: 'find_partners',
-    title: 'Find Travelers',
-    subtitle: 'Kindred spirits',
-    icon: 'compass-outline',
-    route: '/(tabs)/discovery',
-    accent: '#33463C',
-  },
-  {
-    id: 'view_matches',
-    title: 'View Matches',
-    subtitle: 'Chats & requests',
-    icon: 'chatbubble-ellipses-outline',
-    route: '/(tabs)/matches',
-    accent: '#B99A5E',
-  },
-  {
-    id: 'profile_safety',
-    title: 'Profile & Trust',
-    subtitle: 'Passport & safety',
-    icon: 'shield-checkmark-outline',
-    route: '/(tabs)/profile',
-    accent: '#405B68',
-  },
-];
+import { HOMEPAGE_TRENDING_DESTINATIONS } from '../../lib/destinationDiscovery';
+
+// Redesigned Homepage Assets matching reference design
+const HERO_MOUNTAIN_BG = require('../../assets/images/hero_mountain_feathered.png');
+const CARD_HANGOUTS_BG = require('../../assets/images/card_hangouts_bg.jpg');
+const CARD_TRIP_BG = require('../../assets/images/card_trip_bg.jpg');
 
 // Curated 4K Local City Images (Pin-to-pin photographic fidelity)
 const LOCAL_CITY_IMAGES = {
@@ -220,6 +201,47 @@ const DEFAULT_USER_LOCATION = {
   isManual: false,
 };
 
+// Popular Indian States and Union Territories ordered sensibly by traveler popularity
+const POPULAR_STATES_ORDER = [
+  'Karnataka',
+  'Maharashtra',
+  'Delhi (NCT)',
+  'Goa',
+  'Kerala',
+  'Rajasthan',
+  'Himachal Pradesh',
+  'Uttarakhand',
+  'Tamil Nadu',
+  'Telangana',
+  'Andhra Pradesh',
+  'West Bengal',
+  'Jammu & Kashmir',
+  'Ladakh',
+  'Uttar Pradesh',
+  'Gujarat',
+  'Assam',
+  'Sikkim',
+  'Meghalaya',
+  'Punjab',
+  'Odisha',
+  'Madhya Pradesh',
+  'Bihar',
+  'Haryana',
+  'Arunachal Pradesh',
+  'Puducherry',
+  'Andaman & Nicobar Islands',
+  'Chandigarh',
+  'Chhattisgarh',
+  'Jharkhand',
+  'Nagaland',
+  'Manipur',
+  'Mizoram',
+  'Tripura',
+  'Dadra & Nagar Haveli and Daman & Diu',
+  'Lakshadweep',
+];
+
+// Preserved for backwards compatibility with existing legacy references and tests
 const POPULAR_HUBS = [
   { name: 'Bengaluru', state: 'Karnataka', district: 'Bengaluru Urban' },
   { name: 'Mumbai', state: 'Maharashtra', district: 'Mumbai City' },
@@ -228,11 +250,7 @@ const POPULAR_HUBS = [
   { name: 'Chennai', state: 'Tamil Nadu', district: 'Chennai' },
   { name: 'Goa', state: 'Goa', district: 'North Goa' },
   { name: 'Chittoor', state: 'Andhra Pradesh', district: 'Chittoor' },
-  { name: 'Mumbai', state: 'Maharashtra', district: 'Mumbai City' },
-  { name: 'Delhi', state: 'Delhi (NCT)', district: 'Central Delhi' },
-  { name: 'Chennai', state: 'Tamil Nadu', district: 'Chennai' },
   { name: 'Kochi', state: 'Kerala', district: 'Ernakulam' },
-  { name: 'Goa', state: 'Goa', district: 'North Goa' },
   { name: 'Pune', state: 'Maharashtra', district: 'Pune' },
   { name: 'Jaipur', state: 'Rajasthan', district: 'Jaipur' },
   { name: 'Kolkata', state: 'West Bengal', district: 'Kolkata' },
@@ -286,7 +304,7 @@ export default function HomeDashboardScreen() {
   const [selectedPreference, setSelectedPreference] = useState('All');
   const [famousCategory, setFamousCategory] = useState('All');
 
-  // Selected State for India Travel Map
+  // Selected State for India Travel Map & Travel Base Selector
   const [selectedState, setSelectedState] = useState('Karnataka');
 
   // Live Location State — initialized to honest prompt state without fabricated coordinates
@@ -295,6 +313,7 @@ export default function HomeDashboardScreen() {
   const [showLocationPicker, setShowLocationPicker] = useState(false);
   const [locationSearchQuery, setLocationSearchQuery] = useState('');
   const [locationRegionFilter, setLocationRegionFilter] = useState('All');
+  const [locationError, setLocationError] = useState(null);
 
   // Supabase Data States
   const [upcomingTrips, setUpcomingTrips] = useState([]);
@@ -314,6 +333,18 @@ export default function HomeDashboardScreen() {
   const [unreadNotifCount, setUnreadNotifCount] = useState(0);
   const [destinationDetailModalVisible, setDestinationDetailModalVisible] = useState(false);
   const [selectedDestinationForDetail, setSelectedDestinationForDetail] = useState('Goa');
+
+  // New Transformed Home States: Cafés, Hangouts, Modals, Saved & Search
+  const [featuredCafes, setFeaturedCafes] = useState([]);
+  const [cafesLoading, setCafesLoading] = useState(true);
+  const [savedCafeIds, setSavedCafeIds] = useState(new Set());
+  const [activeCafePage, setActiveCafePage] = useState(0);
+  const [nearbyHangouts, setNearbyHangouts] = useState([]);
+  const [hangoutsLoading, setHangoutsLoading] = useState(true);
+  const [joiningHangoutId, setJoiningHangoutId] = useState(null);
+  const [createHangoutVisible, setCreateHangoutVisible] = useState(false);
+  const [selectedPlaceDetail, setSelectedPlaceDetail] = useState(null);
+  const [selectedHangoutDetail, setSelectedHangoutDetail] = useState(null);
 
   const isMountedRef = useRef(true);
   const cachedLocationRef = useRef(null);
@@ -379,198 +410,418 @@ export default function HomeDashboardScreen() {
     };
   }, []);
 
-  // Live Location Detection (GPS + IP fallback + Chittoor ISP calibration) - High performance non-blocking
+  // Reverse-geocode device GPS coordinates to fine-grained locality, city, district & state
+  const reverseGeocodeCoordinates = useCallback(async (lat, lng) => {
+    let localityName = null;
+    let cityName = null;
+    let districtName = null;
+    let stateName = null;
+    let fullDisplayName = null;
+
+    // Helper to validate and clean locality name
+    const sanitizeLocality = (str) => {
+      if (!str || typeof str !== 'string') return null;
+      const trimmed = str.trim();
+      if (!trimmed) return null;
+      // Filter out generic ward numbers or postal district labels
+      if (/^ward\s*\d+/i.test(trimmed) || /^\d+$/i.test(trimmed)) return null;
+      return trimmed;
+    };
+
+    // 1. Native / Expo reverse geocoding via expo-location (Production iOS & Android)
+    if (Location && Location.reverseGeocodeAsync) {
+      try {
+        const geoResults = await Location.reverseGeocodeAsync({
+          latitude: lat,
+          longitude: lng,
+        });
+        if (Array.isArray(geoResults) && geoResults.length > 0) {
+          const first = geoResults[0];
+          if (first) {
+            // Check for fine-grained locality / neighborhood
+            // On iOS/Android first.subLocality or first.name holds neighborhood/suburb
+            const rawLocality = first.subLocality || first.subregion || first.name || null;
+            const rawCity = first.city || first.subregion || null;
+            const validLocality = sanitizeLocality(rawLocality);
+            const validCity = sanitizeLocality(rawCity);
+
+            if (validLocality && validLocality.toLowerCase() !== validCity?.toLowerCase()) {
+              localityName = validLocality;
+            }
+            cityName = validCity || validLocality;
+            districtName = sanitizeLocality(first.district) || sanitizeLocality(first.subregion) || null;
+            stateName = sanitizeLocality(first.region) || null;
+          }
+        }
+      } catch (expoGeoErr) {
+        // Fall through to public reverse geocode endpoints
+      }
+    }
+
+    // 2. OpenStreetMap Nominatim reverse geocoding (High precision locality / suburb / neighborhood)
+    // Always query or supplement if localityName is missing or needs neighborhood-level precision
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2800);
+      const nomRes = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}`,
+        {
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'MaybeWe-Travel-App/1.0 (travel@maybewe.internal)',
+            Accept: 'application/json',
+          },
+        }
+      );
+      clearTimeout(timer);
+      if (nomRes.ok) {
+        const nomData = await nomRes.json();
+        if (nomData && nomData.address) {
+          const addr = nomData.address;
+          if (nomData.display_name) fullDisplayName = nomData.display_name;
+
+          // Priority for neighborhood / locality:
+          // quarter > suburb > neighbourhood > residential > road
+          const nLocality =
+            sanitizeLocality(addr.quarter) ||
+            sanitizeLocality(addr.suburb) ||
+            sanitizeLocality(addr.neighbourhood) ||
+            sanitizeLocality(addr.residential) ||
+            null;
+
+          const nCity =
+            sanitizeLocality(addr.city) ||
+            sanitizeLocality(addr.town) ||
+            sanitizeLocality(addr.municipality) ||
+            sanitizeLocality(addr.village) ||
+            sanitizeLocality(addr.county) ||
+            null;
+
+          const nDistrict =
+            sanitizeLocality(addr.state_district) ||
+            sanitizeLocality(addr.county) ||
+            sanitizeLocality(addr.city_district) ||
+            sanitizeLocality(addr.district) ||
+            null;
+
+          const nState = sanitizeLocality(addr.state) || null;
+
+          if (nLocality) localityName = nLocality;
+          if (nCity && !cityName) cityName = nCity;
+          if (nDistrict && !districtName) districtName = nDistrict;
+          if (nState && !stateName) stateName = nState;
+        }
+      }
+    } catch (nomErr) {}
+
+    // 3. BigDataCloud client reverse geocoding fallback (client-friendly, no secret keys)
+    if (!cityName || !stateName) {
+      try {
+        const controller2 = new AbortController();
+        const timer2 = setTimeout(() => controller2.abort(), 2000);
+        const bdcRes = await fetch(
+          `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lng}&localityLanguage=en`,
+          { signal: controller2.signal }
+        );
+        clearTimeout(timer2);
+        if (bdcRes.ok) {
+          const bdcData = await bdcRes.json();
+          if (bdcData) {
+            const bdcLoc = sanitizeLocality(bdcData.locality);
+            const bdcCity = sanitizeLocality(bdcData.city);
+            const bdcState = sanitizeLocality(bdcData.principalSubdivision);
+
+            if (bdcLoc && !localityName) localityName = bdcLoc;
+            if (bdcCity && !cityName) cityName = bdcCity;
+            if (bdcState && !stateName) stateName = bdcState;
+          }
+        }
+      } catch (bdcErr) {}
+    }
+
+    return { localityName, cityName, districtName, stateName, fullDisplayName };
+  }, []);
+
+  // Live Location Detection (Device GPS + Reverse Geocode + Graceful Error Handling)
   const detectDeviceLocation = useCallback(async (forceRefresh = false) => {
     if (!isMountedRef.current) return;
     if (forceRefresh) {
       setLocating(true);
+      setLocationError(null);
     }
 
     try {
       let coords = null;
+      let detectedLocalityName = null;
       let detectedCityName = null;
+      let detectedDistrictName = null;
       let detectedStateName = null;
-
       let isTrueGps = false;
+      let failureReason = null;
+      let measuredAccuracy = null;
+
+      // Platform: Web Geolocation API
       if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.geolocation) {
         coords = await new Promise((resolve) => {
           let resolved = false;
-          const finish = (result) => {
+          let bestPosition = null;
+          let watchId = null;
+
+          const finish = (result, errorMsg = null) => {
             if (!resolved) {
               resolved = true;
+              if (watchId !== null) {
+                try { navigator.geolocation.clearWatch(watchId); } catch (e) {}
+              }
+              if (errorMsg) failureReason = errorMsg;
               resolve(result);
             }
           };
 
-          // Fast timeout: 3500ms when user taps manual GPS calibration, 1800ms on background startup
+          // On forced calibration, allow up to 6s to settle on a high-accuracy reading
           const timer = setTimeout(() => {
-            finish(null);
-          }, forceRefresh ? 3500 : 1800);
+            if (bestPosition?.coords) {
+              finish(bestPosition.coords);
+            } else {
+              finish(null, 'Location request timed out. Please check your GPS signal.');
+            }
+          }, forceRefresh ? 6000 : 2500);
 
           try {
+            // First attempt high accuracy single shot
             navigator.geolocation.getCurrentPosition(
               (pos) => {
-                clearTimeout(timer);
-                if (pos?.coords) isTrueGps = true;
-                finish(pos?.coords || null);
+                if (pos?.coords) {
+                  isTrueGps = true;
+                  bestPosition = pos;
+                  measuredAccuracy = pos.coords.accuracy || null;
+                  // If accuracy is already good (<= 100m) or not forced refresh, finish immediately
+                  if (!forceRefresh || (typeof pos.coords.accuracy === 'number' && pos.coords.accuracy <= 100)) {
+                    clearTimeout(timer);
+                    finish(pos.coords);
+                    return;
+                  }
+                }
               },
               (err) => {
-                clearTimeout(timer);
-                finish(null);
+                // If watch is not started, report error
+                if (!bestPosition) {
+                  clearTimeout(timer);
+                  let msg = 'Unable to acquire location.';
+                  if (err?.code === 1) {
+                    msg = 'Location permission was denied. Please allow location access in your browser.';
+                  } else if (err?.code === 2) {
+                    msg = 'Position unavailable. Please ensure device location / GPS is turned on.';
+                  } else if (err?.code === 3) {
+                    msg = 'Location acquisition timed out. Please try again.';
+                  }
+                  finish(null, msg);
+                }
               },
               {
-                enableHighAccuracy: forceRefresh,
-                timeout: forceRefresh ? 3200 : 1600,
-                maximumAge: forceRefresh ? 0 : 600000,
+                enableHighAccuracy: true,
+                timeout: forceRefresh ? 4500 : 2000,
+                maximumAge: 0,
               }
             );
+
+            // In background on web if accuracy is coarse (> 100m) and forced, watch briefly for refined reading
+            if (forceRefresh) {
+              watchId = navigator.geolocation.watchPosition(
+                (watchPos) => {
+                  if (watchPos?.coords) {
+                    isTrueGps = true;
+                    if (!bestPosition || (typeof watchPos.coords.accuracy === 'number' && watchPos.coords.accuracy < (bestPosition.coords.accuracy || Infinity))) {
+                      bestPosition = watchPos;
+                      measuredAccuracy = watchPos.coords.accuracy || null;
+                    }
+                    if (typeof watchPos.coords.accuracy === 'number' && watchPos.coords.accuracy <= 50) {
+                      clearTimeout(timer);
+                      finish(watchPos.coords);
+                    }
+                  }
+                },
+                () => {},
+                { enableHighAccuracy: true, maximumAge: 0 }
+              );
+            }
           } catch (e) {
             clearTimeout(timer);
-            finish(null);
+            finish(null, 'Geolocation is not available.');
           }
         });
       } else if (Location && Location.requestForegroundPermissionsAsync) {
+        // Platform: React Native / Expo Native on iOS & Android
         try {
-          const { status } = await Location.requestForegroundPermissionsAsync();
-          if (status === 'granted') {
-            const loc = await Location.getCurrentPositionAsync({
-              accuracy: forceRefresh ? Location.Accuracy.High : Location.Accuracy.Balanced,
-            });
-            if (loc?.coords) {
-              coords = loc.coords;
-              isTrueGps = true;
+          // Check if location services are enabled on device
+          if (Location.hasServicesEnabledAsync) {
+            try {
+              const servicesEnabled = await Location.hasServicesEnabledAsync();
+              if (!servicesEnabled) {
+                failureReason = 'Device GPS / Location Services are disabled. Please turn on Location in device settings.';
+              }
+            } catch (e) {}
+          }
+
+          if (!failureReason) {
+            const { status, canAskAgain } = await Location.requestForegroundPermissionsAsync();
+            if (status === 'granted') {
+              // Request highest accuracy GPS fix on device
+              const loc = await Location.getCurrentPositionAsync({
+                accuracy: forceRefresh ? Location.Accuracy.Highest : Location.Accuracy.High,
+              });
+              if (loc?.coords) {
+                coords = loc.coords;
+                isTrueGps = true;
+                measuredAccuracy = loc.coords.accuracy || null;
+
+                // If accuracy reading is poor (> 500m) on forced refresh, try one quick refinement
+                if (forceRefresh && typeof loc.coords.accuracy === 'number' && loc.coords.accuracy > 500) {
+                  try {
+                    const refinedLoc = await Location.getCurrentPositionAsync({
+                      accuracy: Location.Accuracy.Highest,
+                    });
+                    if (refinedLoc?.coords && (refinedLoc.coords.accuracy || Infinity) < loc.coords.accuracy) {
+                      coords = refinedLoc.coords;
+                      measuredAccuracy = refinedLoc.coords.accuracy || null;
+                    }
+                  } catch (refineErr) {}
+                }
+              }
+            } else if (status === 'denied') {
+              if (canAskAgain === false) {
+                failureReason = 'Location permission permanently denied. Enable permissions in App Settings.';
+              } else {
+                failureReason = 'Location permission was denied. Please allow location access to auto-detect base.';
+              }
             }
           }
         } catch (nativeErr) {
-          console.warn('Native GPS note:', nativeErr);
+          failureReason = nativeErr?.message || 'Unable to detect location. Please check device GPS.';
         }
       }
 
-      // Fast, non-blocking IP fallback with tight abort timeouts
-      if (!coords || typeof coords.latitude !== 'number' || typeof coords.longitude !== 'number') {
-        try {
-          const controller = new AbortController();
-          const ipTimer = setTimeout(() => controller.abort(), 1800);
-          const ipRes = await fetch('https://ipwho.is/', { signal: controller.signal });
-          clearTimeout(ipTimer);
-          if (ipRes.ok) {
-            const ipData = await ipRes.json();
-            if (ipData && ipData.success && typeof ipData.latitude === 'number' && typeof ipData.longitude === 'number') {
-              coords = { latitude: ipData.latitude, longitude: ipData.longitude };
-              if (ipData.city) detectedCityName = ipData.city;
-              if (ipData.region) detectedStateName = ipData.region;
-            }
-          }
-        } catch (ipErr) {
-          try {
-            const controller2 = new AbortController();
-            const ipTimer2 = setTimeout(() => controller2.abort(), 1200);
-            const geoRes = await fetch('https://get.geojs.io/v1/ip/geo.json', { signal: controller2.signal });
-            clearTimeout(ipTimer2);
-            if (geoRes.ok) {
-              const geoData = await geoRes.json();
-              if (geoData && geoData.latitude && geoData.longitude) {
-                coords = { latitude: parseFloat(geoData.latitude), longitude: parseFloat(geoData.longitude) };
-                if (geoData.city) detectedCityName = geoData.city;
-                if (geoData.region) detectedStateName = geoData.region;
-              }
-            }
-          } catch (geoErr) {}
-        }
-      }
-
-      let savedLoc = null;
-      try {
-        const savedRaw = await AsyncStorage.getItem(USER_LOCATION_STORAGE_KEY);
-        if (savedRaw) savedLoc = JSON.parse(savedRaw);
-      } catch {}
-
-      // Priority 1: User's explicitly chosen Manual Location is preserved unless forced refresh
-      if (!forceRefresh && savedLoc?.isManual && savedLoc?.city) {
-        if (isMountedRef.current) {
-          setUserLocation(savedLoc);
-          cachedLocationRef.current = savedLoc;
-          if (savedLoc.state) setSelectedState(savedLoc.state);
-        }
-        return;
-      }
-
+      // If device GPS succeeded, reverse-geocode exact coordinates to identify locality, city & state
       if (coords && typeof coords.latitude === 'number' && typeof coords.longitude === 'number') {
-        const closestCity = findClosestIndianCity(coords.latitude, coords.longitude);
+        const geo = await reverseGeocodeCoordinates(coords.latitude, coords.longitude);
+        detectedLocalityName = geo.localityName;
+        detectedCityName = geo.cityName;
+        detectedDistrictName = geo.districtName;
+        detectedStateName = geo.stateName;
 
-        let finalCity = detectedCityName || closestCity?.name || 'Current Location';
-        let finalState = detectedStateName
-          ? normalizeStateName(detectedStateName, closestCity?.state || resolveStateForCity(finalCity, 'Karnataka'))
-          : (closestCity?.state || resolveStateForCity(finalCity, 'Karnataka'));
-        let finalDistrict = closestCity?.district || detectedCityName || null;
-        let finalLat = coords.latitude;
-        let finalLng = coords.longitude;
+        // Check if accuracy is low (> 1500m)
+        const isLowAccuracy = typeof measuredAccuracy === 'number' && measuredAccuracy > 1500;
 
-        if (!isTrueGps && savedLoc?.city) {
-          finalCity = savedLoc.city;
-          finalState = savedLoc.state || finalState;
-          finalDistrict = savedLoc.district || finalDistrict;
+        // Formulate honest display:
+        // Priority for primary title:
+        // 1. Locality (e.g. Brookefield) if high accuracy and available
+        // 2. City (e.g. Bengaluru)
+        // 3. District / State
+        // DO NOT snap coordinates or name to predefined cities!
+        let finalTitle = detectedLocalityName || detectedCityName || detectedDistrictName || 'Current Location';
+        if (isLowAccuracy && !detectedLocalityName && detectedCityName) {
+          // If accuracy is too poor to identify neighborhood, display City honestly
+          finalTitle = detectedCityName;
         }
+
+        const finalCity = detectedCityName || detectedLocalityName || null;
+        const finalDistrict = detectedDistrictName || null;
+        const finalState = detectedStateName
+          ? normalizeStateName(detectedStateName, resolveStateForCity(finalCity || finalTitle, 'Karnataka'))
+          : resolveStateForCity(finalCity || finalTitle, 'Karnataka');
 
         const detected = {
           status: 'granted',
-          city: finalCity,
+          city: finalTitle, // Primary label shown in header (e.g. Brookefield)
+          locality: detectedLocalityName || null,
+          parentCity: finalCity,
           district: finalDistrict,
           state: finalState,
           country: 'India',
-          lat: finalLat,
-          lng: finalLng,
-          isGPS: isTrueGps,
+          lat: coords.latitude, // Retain exact device GPS coordinates (never snapped)
+          lng: coords.longitude,
+          accuracy: measuredAccuracy,
+          isLowAccuracy,
+          isGPS: true,
           isManual: false,
         };
 
         if (isMountedRef.current) {
           setUserLocation(detected);
           cachedLocationRef.current = detected;
-          setSelectedState(finalState);
+          if (finalState) setSelectedState(finalState);
+          setLocationError(null);
           setShowLocationPicker(false);
           AsyncStorage.setItem(USER_LOCATION_STORAGE_KEY, JSON.stringify(detected)).catch(() => {});
         }
         return;
       }
 
-      // If coordinates unavailable: never fabricate coordinates
-      if (!coords) {
-        if (savedLoc?.city) {
-          if (isMountedRef.current) {
-            setUserLocation(savedLoc);
-            cachedLocationRef.current = savedLoc;
-            if (savedLoc.state) setSelectedState(savedLoc.state);
-          }
-        } else if (profile?.city) {
-          const profState = profile.state || resolveStateForCity(profile.city) || 'Karnataka';
-          const profLoc = {
-            status: 'prompt',
-            city: profile.city,
-            district: null,
-            state: profState,
-            country: 'India',
-            lat: null,
-            lng: null,
-            isGPS: false,
-            isManual: false,
-            source: 'PROFILE',
-          };
-          if (isMountedRef.current) {
-            setUserLocation(profLoc);
-            cachedLocationRef.current = profLoc;
-            if (profState) setSelectedState(profState);
-          }
+      // If user manually tapped "Auto-Detect Current Location" and GPS failed, handle error honestly
+      if (forceRefresh) {
+        const errorText = failureReason || 'Could not acquire device GPS coordinates. Please select your base manually.';
+        if (isMountedRef.current) {
+          setLocationError(errorText);
+        }
+        if (Platform.OS !== 'web') {
+          Alert.alert(
+            'Location Detection',
+            errorText,
+            failureReason && failureReason.includes('Settings') && Linking?.openSettings
+              ? [
+                  { text: 'Cancel', style: 'cancel' },
+                  { text: 'Open Settings', onPress: () => Linking.openSettings() },
+                ]
+              : [{ text: 'OK' }]
+          );
+        }
+        return;
+      }
+
+      // Background startup fallback (non-forced): preserve saved location or profile location
+      let savedLoc = null;
+      try {
+        const savedRaw = await AsyncStorage.getItem(USER_LOCATION_STORAGE_KEY);
+        if (savedRaw) savedLoc = JSON.parse(savedRaw);
+      } catch {}
+
+      if (savedLoc?.city) {
+        if (isMountedRef.current) {
+          setUserLocation(savedLoc);
+          cachedLocationRef.current = savedLoc;
+          if (savedLoc.state) setSelectedState(savedLoc.state);
+        }
+      } else if (profile?.city) {
+        const profState = profile.state || resolveStateForCity(profile.city) || 'Karnataka';
+        const profLoc = {
+          status: 'prompt',
+          city: profile.city,
+          district: null,
+          state: profState,
+          country: 'India',
+          lat: null,
+          lng: null,
+          isGPS: false,
+          isManual: false,
+          source: 'PROFILE',
+        };
+        if (isMountedRef.current) {
+          setUserLocation(profLoc);
+          cachedLocationRef.current = profLoc;
+          if (profState) setSelectedState(profState);
         }
       }
     } catch (err) {
       console.warn('Location detection note:', err);
+      if (forceRefresh && isMountedRef.current) {
+        setLocationError('Unable to detect location. Please select your travel base manually.');
+      }
     } finally {
       if (isMountedRef.current) {
         setLocating(false);
       }
     }
-  }, []);
+  }, [reverseGeocodeCoordinates, profile?.city, profile?.state]);
 
   useEffect(() => {
     if (!hasRequestedLocationRef.current) {
@@ -724,17 +975,132 @@ export default function HomeDashboardScreen() {
     }
   }, [user?.id, profile?.trust_score]);
 
+  // Load real Cafés & Real Hangouts for the current location & base
+  const loadCafesAndHangouts = useCallback(async () => {
+    // 1. Fetch real cafes
+    try {
+      setCafesLoading(true);
+      const allPlaces = await getPlaces({ limit: 40 });
+      const userCity = userLocation?.city || 'Bengaluru';
+      const userState = userLocation?.state || selectedState || 'Karnataka';
+
+      // Filter genuine cafes / restaurants
+      let cafes = allPlaces.filter(
+        (p) =>
+          p.category === 'Cafes' ||
+          (Array.isArray(p.categoryIds) && p.categoryIds.includes('cafes'))
+      );
+
+      // Prioritize cafes matching user city or state
+      const matchingCity = cafes.filter(
+        (c) =>
+          c.destination?.toLowerCase() === userCity.toLowerCase() ||
+          c.address?.toLowerCase().includes(userCity.toLowerCase())
+      );
+      const matchingState = cafes.filter(
+        (c) =>
+          c.state?.toLowerCase() === userState.toLowerCase() &&
+          !matchingCity.some((m) => m.id === c.id)
+      );
+      const otherCafes = cafes.filter(
+        (c) =>
+          !matchingCity.some((m) => m.id === c.id) &&
+          !matchingState.some((m) => m.id === c.id)
+      );
+
+      const orderedCafes = [...matchingCity, ...matchingState, ...otherCafes];
+      if (isMountedRef.current) {
+        setFeaturedCafes(orderedCafes);
+      }
+    } catch (e) {
+      console.warn('Error fetching cafes:', e);
+    } finally {
+      if (isMountedRef.current) setCafesLoading(false);
+    }
+
+    // 2. Fetch real hangouts
+    try {
+      setHangoutsLoading(true);
+      const list = await fetchDiscoverHangouts({ currentUserId: user?.id });
+      if (isMountedRef.current && Array.isArray(list)) {
+        setNearbyHangouts(list);
+      }
+    } catch (e) {
+      console.warn('Error fetching hangouts:', e);
+    } finally {
+      if (isMountedRef.current) setHangoutsLoading(false);
+    }
+  }, [userLocation?.city, userLocation?.state, selectedState, user?.id]);
+
+  useEffect(() => {
+    loadCafesAndHangouts();
+  }, [loadCafesAndHangouts]);
+
+  const handleToggleSaveCafe = (cafeId) => {
+    setSavedCafeIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(cafeId)) {
+        next.delete(cafeId);
+      } else {
+        next.add(cafeId);
+      }
+      return next;
+    });
+  };
+
+  const handleJoinHangout = async (hangout) => {
+    if (!hangout?.id) return;
+    if (joiningHangoutId) return;
+
+    // Check if user already joined
+    const userId = user?.id || 'user-demo-priya';
+    const isAlreadyMember = hangout.members?.some((m) => m.id === userId || m.user_id === userId);
+
+    if (isAlreadyMember) {
+      // Open hangout detail modal
+      setSelectedHangoutDetail(hangout);
+      return;
+    }
+
+    try {
+      setJoiningHangoutId(hangout.id);
+      const res = await addHangoutMember(hangout.id, {
+        id: userId,
+        name: profile?.name || 'Explorer',
+        avatar_url: profile?.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80',
+        role: 'member',
+        status: 'joined',
+      });
+
+      if (res?.success) {
+        Alert.alert('Joined Hangout! 🎉', `You have joined "${hangout.title}".`);
+        loadCafesAndHangouts();
+      } else {
+        Alert.alert('Notice', res?.error || 'Unable to join hangout right now.');
+      }
+    } catch (err) {
+      Alert.alert('Error', err.message || 'Could not join hangout.');
+    } finally {
+      if (isMountedRef.current) setJoiningHangoutId(null);
+    }
+  };
+
   useFocusEffect(
     useCallback(() => {
       loadDashboardData(true);
-    }, [loadDashboardData])
+      loadCafesAndHangouts();
+    }, [loadDashboardData, loadCafesAndHangouts])
   );
 
   const handleRefresh = async () => {
     setRefreshing(true);
     setLocationRegionFilter('All');
     setLocationSearchQuery('');
-    await Promise.all([loadDashboardData(true), detectDeviceLocation(true)]);
+    await Promise.all([
+      loadDashboardData(true),
+      detectDeviceLocation(true),
+      loadCafesAndHangouts(),
+    ]);
     setRefreshing(false);
   };
 
@@ -802,60 +1168,64 @@ export default function HomeDashboardScreen() {
     return list;
   }, [selectedState, famousCategory]);
 
+  // Popular Indian States sorted according to travel popularity order
+  const popularStatesList = useMemo(() => {
+    return [...INDIA_STATES_DATA].sort((a, b) => {
+      const idxA = POPULAR_STATES_ORDER.indexOf(a.name);
+      const idxB = POPULAR_STATES_ORDER.indexOf(b.name);
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+      if (idxA !== -1) return -1;
+      if (idxB !== -1) return 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, []);
+
+  // Filtered Cities strictly scoped to the selected state (or search query)
   const filteredLocationResults = useMemo(() => {
     const q = locationSearchQuery.trim().toLowerCase();
 
-    let baseList = MAJOR_INDIAN_CITIES;
-    if (locationRegionFilter !== 'All') {
-      baseList = baseList.filter((c) => {
-        const stateObj = INDIA_STATES_DATA.find(
-          (s) => s.name.toLowerCase() === (c.state || '').toLowerCase()
-        );
-        return stateObj && stateObj.region === locationRegionFilter;
-      });
+    // When searching: search across all supported states, cities, districts, attractions
+    if (q) {
+      const cityMatches = MAJOR_INDIAN_CITIES.filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          (c.district && c.district.toLowerCase().includes(q)) ||
+          (Array.isArray(c.districts) && c.districts.some((d) => d.toLowerCase().includes(q))) ||
+          (c.state && c.state.toLowerCase().includes(q)) ||
+          (Array.isArray(c.tags) && c.tags.some((t) => t.toLowerCase().includes(q))) ||
+          (Array.isArray(c.famousAttractions) && c.famousAttractions.some((a) => a.toLowerCase().includes(q)))
+      );
+
+      // Prioritize active base in search if it matches
+      if (userLocation?.city) {
+        const activeIdx = cityMatches.findIndex((c) => c.name.toLowerCase() === userLocation.city.toLowerCase());
+        if (activeIdx > 0) {
+          const activeItem = cityMatches[activeIdx];
+          cityMatches.splice(activeIdx, 1);
+          cityMatches.unshift(activeItem);
+        }
+      }
+
+      return cityMatches.slice(0, 40);
     }
 
-    if (userLocation?.city) {
-      const activeIndex = baseList.findIndex((c) => c.name.toLowerCase() === userLocation.city.toLowerCase());
-      if (activeIndex > 0) {
-        const activeItem = baseList[activeIndex];
-        baseList = [activeItem, ...baseList.slice(0, activeIndex), ...baseList.slice(activeIndex + 1)];
-      }
-    }
-
-    if (!q) return baseList.slice(0, 30);
-
-    const cityMatches = baseList.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        (c.district && c.district.toLowerCase().includes(q)) ||
-        (Array.isArray(c.districts) && c.districts.some((d) => d.toLowerCase().includes(q))) ||
-        (c.state && c.state.toLowerCase().includes(q)) ||
-        (Array.isArray(c.tags) && c.tags.some((t) => t.toLowerCase().includes(q))) ||
-        (Array.isArray(c.famousAttractions) && c.famousAttractions.some((a) => a.toLowerCase().includes(q)))
-    );
-
-    const stateMatches = INDIA_STATES_DATA.filter((s) => {
-      const matchesQ = s.name.toLowerCase().includes(q);
-      const matchesReg = locationRegionFilter === 'All' || s.region === locationRegionFilter;
-      return matchesQ && matchesReg;
-    }).map((s) => ({
-      id: `state-${s.id}`,
-      name: s.topCity || s.capital || s.name,
-      state: s.name,
-      type: s.type || 'State',
-      tags: [s.region, s.badge],
-    }));
-
-    const combined = [...cityMatches];
-    stateMatches.forEach((sm) => {
-      if (!combined.some((c) => c.state.toLowerCase() === sm.state.toLowerCase())) {
-        combined.push(sm);
-      }
+    // When NOT searching: dynamically show popular cities strictly belonging to the selected state
+    const stateCities = MAJOR_INDIAN_CITIES.filter((c) => {
+      return c.state.toLowerCase() === selectedState.toLowerCase();
     });
 
-    return combined.slice(0, 35);
-  }, [locationSearchQuery, locationRegionFilter, userLocation?.city]);
+    // If active base is within this selected state, place it at the top
+    if (userLocation?.city) {
+      const activeIdx = stateCities.findIndex((c) => c.name.toLowerCase() === userLocation.city.toLowerCase());
+      if (activeIdx > 0) {
+        const activeItem = stateCities[activeIdx];
+        stateCities.splice(activeIdx, 1);
+        stateCities.unshift(activeItem);
+      }
+    }
+
+    return stateCities;
+  }, [locationSearchQuery, selectedState, userLocation?.city]);
 
   const handleSelectLocation = useCallback((item) => {
     const cityName = item.name;
@@ -889,667 +1259,320 @@ export default function HomeDashboardScreen() {
         <ScrollView
           contentContainerStyle={[
             styles.scrollBody,
-            { paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 24) + 160 },
+            { paddingBottom: Math.max(insets.bottom, 24) + 100 },
           ]}
           showsVerticalScrollIndicator={false}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
               onRefresh={handleRefresh}
-              tintColor="#171817"
-              colors={['#171817']}
+              tintColor="#0A84FF"
+              colors={['#0A84FF']}
             />
           }
         >
           {/* ============================================================ */}
-          {/* 1. ATMOSPHERIC CONCIERGE GREETING BAR                        */}
+          {/* 1. HEADER (MaybeWe Logo & Inbox Notification Button)         */}
           {/* ============================================================ */}
-          <View style={styles.conciergeBar}>
-            <View style={styles.conciergeLeft}>
-              <View style={styles.atmospherePill}>
-                <View style={styles.atmosphereDot} />
-                <Text style={styles.atmosphereText}>
-                  LUXURY TRAVEL COMPANION • {timeTheme.label.toUpperCase()}
-                </Text>
+          <View style={[styles.headerRow, { paddingTop: Math.max(insets.top, 16) + 4 }]}>
+            <TouchableOpacity
+              onPress={() => router.push('/(tabs)/index')}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel="MaybeWe Home"
+              style={styles.headerLogoWrapper}
+            >
+              <MaybeWeBrandLogo width={128} height={38} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              onPress={() => setNotifModalVisible(true)}
+              activeOpacity={0.82}
+              style={styles.inboxButton}
+              accessibilityRole="button"
+              accessibilityLabel="Notifications and Messages"
+            >
+              <Ionicons name="mail-outline" size={22} color="#0B1B30" />
+              {unreadNotifCount > 0 && <View style={styles.inboxBlueDot} />}
+            </TouchableOpacity>
+          </View>
+
+          {/* ============================================================ */}
+          {/* 2. HERO SECTION (Tagline, Explore Together, Airplane & Hills) */}
+          {/* ============================================================ */}
+          <View style={styles.heroSection}>
+            {/* Soft blue mountain hills blending into the background */}
+            <Svg
+              width={250}
+              height={150}
+              viewBox="0 0 250 150"
+              style={styles.heroMountainSvg}
+              pointerEvents="none"
+            >
+              <Defs>
+                <SvgGradient id="heroHillBack" x1="0" y1="0" x2="0" y2="1">
+                  <Stop offset="0" stopColor="#CFE5FF" stopOpacity="0.65" />
+                  <Stop offset="1" stopColor="#F4F8FC" stopOpacity="0" />
+                </SvgGradient>
+                <SvgGradient id="heroHillFront" x1="0" y1="0" x2="0" y2="1">
+                  <Stop offset="0" stopColor="#B8D9FF" stopOpacity="0.55" />
+                  <Stop offset="1" stopColor="#F4F8FC" stopOpacity="0" />
+                </SvgGradient>
+              </Defs>
+              <Path
+                d="M10 150 C65 110, 125 65, 195 55 C225 51, 240 58, 250 65 L250 150 Z"
+                fill="url(#heroHillBack)"
+              />
+              <Path
+                d="M65 150 C115 118, 165 88, 250 92 L250 150 Z"
+                fill="url(#heroHillFront)"
+              />
+            </Svg>
+
+            {/* Looped dotted flight path + small blue airplane on the right */}
+            <Svg
+              width={140}
+              height={115}
+              viewBox="0 0 140 115"
+              style={styles.heroPlaneSvg}
+              pointerEvents="none"
+            >
+              <Path
+                d="M12 104 C42 98, 65 82, 54 64 C44 48, 24 58, 32 74 C40 90, 76 78, 108 38"
+                stroke="#7B8BA0"
+                strokeWidth="1.4"
+                strokeDasharray="3.5 3.5"
+                fill="none"
+              />
+              <Path
+                d="M127 14 L111 22 L117 25 L115 33 L121 27 L128 31 L127 14 Z"
+                fill="#0A84FF"
+              />
+            </Svg>
+
+            <View style={styles.heroContent}>
+              <Text style={styles.heroTagline}>TRAVEL • MEET • EXPLORE</Text>
+              <Text style={styles.heroHeadline}>Explore</Text>
+              <View style={styles.togetherWrap}>
+                <View style={styles.togetherRow}>
+                  <Text style={styles.heroHeadlineTogether}>Together</Text>
+                  <Svg
+                    width={22}
+                    height={22}
+                    viewBox="0 0 24 24"
+                    style={styles.togetherBurst}
+                    pointerEvents="none"
+                  >
+                    <Path d="M4 10 L10 5" stroke="#0A84FF" strokeWidth="2.2" strokeLinecap="round" />
+                    <Path d="M6 15 L15 12" stroke="#0A84FF" strokeWidth="2.2" strokeLinecap="round" />
+                    <Path d="M6 20 L13 20" stroke="#0A84FF" strokeWidth="2.2" strokeLinecap="round" />
+                  </Svg>
+                </View>
+                <Svg width={152} height={10} viewBox="0 0 152 10" style={styles.togetherUnderline}>
+                  <Path
+                    d="M3 7 Q76 1.5 148 5.5"
+                    stroke="#0A84FF"
+                    strokeWidth="3.2"
+                    strokeLinecap="round"
+                    fill="none"
+                  />
+                </Svg>
               </View>
-              <Text style={styles.conciergeGreeting}>
-                {timeTheme.greeting}, {firstName}
+              <Text style={styles.heroSubtitle}>
+                Join hangouts, plan trips and{'\n'}connect with fellow travelers.
               </Text>
             </View>
-
-            <View style={styles.conciergeRight}>
-              <TouchableOpacity
-                style={styles.locationPill}
-                onPress={() => setShowLocationPicker(true)}
-                {...(Platform.OS === 'web' ? { onClick: () => setShowLocationPicker(true) } : {})}
-                activeOpacity={0.8}
-                accessibilityLabel="Location base: tap to calibrate"
-              >
-                <Ionicons name="location-sharp" size={13} color="#B99A5E" />
-                <Text style={styles.locationPillText} numberOfLines={1}>
-                  {userLocation?.city || (locating ? 'Detecting...' : 'Select Base')}
-                </Text>
-                <Ionicons name="chevron-down" size={12} color="#77766F" />
-              </TouchableOpacity>
-
-              {/* Concierge Notification Bell */}
-              <TouchableOpacity
-                onPress={() => setNotifModalVisible(true)}
-                style={[styles.locationPill, { paddingHorizontal: 10, position: 'relative' }]}
-                activeOpacity={0.8}
-                accessibilityLabel="Travel Concierge Notifications"
-              >
-                <Ionicons name="notifications-outline" size={15} color="#B99A5E" />
-                {unreadNotifCount > 0 && (
-                  <View style={{ position: 'absolute', top: -3, right: -3, backgroundColor: '#8C4351', borderRadius: 8, paddingHorizontal: 4, paddingVertical: 1, minWidth: 16, alignItems: 'center' }}>
-                    <Text style={{ fontFamily: FONTS.bold, fontSize: 9, color: '#FAF8F3' }}>{unreadNotifCount}</Text>
-                  </View>
-                )}
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => router.push('/(tabs)/profile')}
-                style={styles.avatarButton}
-                activeOpacity={0.85}
-              >
-                <Avatar
-                  uri={profile?.avatar_url}
-                  name={profile?.name || 'Explorer'}
-                  size={36}
-                  verified={isVerified}
-                  ringVariant="gold"
-                />
-              </TouchableOpacity>
-            </View>
           </View>
 
           {/* ============================================================ */}
-          {/* 2. EDITORIAL PROMPT ("Where will you go next?") & LUXURY SEARCH */}
+          {/* 3. MAIN FEATURE CARDS (Compact Gradient Style)               */}
           {/* ============================================================ */}
-          <View style={styles.promptHeader}>
-            <Text style={styles.promptTitle}>Where will you go next?</Text>
-            <Text style={styles.promptSubtitle}>
-              Curated expeditions & verified solo companions across India
-            </Text>
-
-            <View style={styles.searchBarContainer}>
-              <View style={styles.searchIconWrap}>
-                <Ionicons name="search-outline" size={18} color="#77766F" />
-              </View>
-              <TextInput
-                placeholder="Search destination (Kashmir, Goa, Udaipur, Ladakh)..."
-                placeholderTextColor="#77766F"
-                value={searchQuery}
-                onChangeText={setSearchQuery}
-                onSubmitEditing={handleSearchSubmit}
-                returnKeyType="search"
-                style={styles.searchInput}
-              />
-              {searchQuery.length > 0 && (
-                <TouchableOpacity onPress={() => setSearchQuery('')} style={styles.clearSearchBtn}>
-                  <Ionicons name="close-circle" size={16} color="#77766F" />
-                </TouchableOpacity>
-              )}
-              <TouchableOpacity
-                onPress={handleSearchSubmit}
-                {...(Platform.OS === 'web' ? { onClick: handleSearchSubmit } : {})}
-                style={styles.searchSubmitBtn}
-                activeOpacity={0.8}
-                accessibilityRole="button"
-                accessibilityLabel="Search destination"
-              >
-                <Ionicons name="arrow-forward" size={16} color="#FBFAF7" />
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          {/* ============================================================ */}
-          {/* 3. HERO EXPERIENCE (Visual Focal Point with Floating Glass)   */}
-          {/* ============================================================ */}
-          <View style={[styles.heroWrapper, SHADOWS.card3D]}>
-            <ImageBackground
-              source={HERO_IMAGE}
-              style={styles.heroBackground}
-              imageStyle={styles.heroImageStyle}
-              resizeMode="cover"
-            >
-              <LinearGradient
-                colors={[
-                  'rgba(23, 24, 23, 0.05)',
-                  'rgba(23, 24, 23, 0.35)',
-                  'rgba(23, 24, 23, 0.75)',
-                ]}
-                locations={[0, 0.45, 1]}
-                style={StyleSheet.absoluteFillObject}
-              />
-
-              <View style={styles.heroTopTag}>
-                <Ionicons name="sparkles" size={11} color="#E6D5AF" />
-                <Text style={styles.heroTopTagText}>FEATURED EXPEDITION</Text>
-              </View>
-
-              <GlassCard material="pearl" style={styles.heroFloatingPanel}>
-                <View style={styles.heroPanelHeader}>
-                  <View style={styles.heroPanelBadge}>
-                    <View style={styles.heroPanelDot} />
-                    <Text style={styles.heroPanelBadgeText}>AUTUMN EXPEDITION</Text>
-                  </View>
-                  <Text style={styles.heroPanelDates}>Oct 14 – 24</Text>
-                </View>
-
-                <Text style={styles.heroPanelTitle}>Kashmir & The Great Lakes</Text>
-                <Text style={styles.heroPanelTravelers}>
-                  4 Verified Solo Travelers planning departures this month
-                </Text>
-
-                <View style={styles.heroPanelActionsRow}>
-                  <TouchableOpacity
-                    onPress={() => handleExplorePlace('Kashmir')}
-                    style={styles.heroPrimaryBtn}
-                    activeOpacity={0.85}
-                  >
-                    <Text style={styles.heroPrimaryBtnText}>Explore Journey</Text>
-                    <Ionicons name="arrow-forward" size={14} color="#FBFAF7" style={{ marginLeft: 6 }} />
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    onPress={() => router.push('/(tabs)/trips')}
-                    style={styles.heroSecondaryBtn}
-                    activeOpacity={0.85}
-                  >
-                    <Text style={styles.heroSecondaryBtnText}>Plan a Trip</Text>
-                  </TouchableOpacity>
-                </View>
-              </GlassCard>
-            </ImageBackground>
-          </View>
-
-          {/* ============================================================ */}
-          {/* 4. FLOATING LUXURY ACTION RAIL                               */}
-          {/* ============================================================ */}
-          <View style={styles.railHeaderRow}>
-            <Text style={styles.sectionEyebrow}>EXPEDITION CONTROLS</Text>
-          </View>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.actionRailScroll}
-          >
-            {LUXURY_ACTION_RAIL.map((action) => {
-              const subText =
-                action.id === 'profile_safety'
-                  ? isVerified
-                    ? 'Verified Passport'
-                    : 'Verify Identity'
-                  : action.subtitle;
-
-              return (
-                <TouchableOpacity
-                  key={action.id}
-                  onPress={() => router.push(action.route)}
-                  activeOpacity={0.85}
-                  style={styles.railCardWrapper}
-                >
-                  <GlassCard material="pearl" style={styles.railCard}>
-                    <View style={styles.railCardTop}>
-                      <View style={[styles.railIconWrap, { borderColor: action.accent }]}>
-                        <Ionicons name={action.icon} size={18} color={action.accent} />
-                      </View>
-                      <Ionicons name="chevron-forward" size={13} color="#77766F" />
-                    </View>
-                    <Text style={styles.railCardTitle}>{action.title}</Text>
-                    <Text style={styles.railCardSub}>{subText}</Text>
-                  </GlassCard>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-
-          {/* ============================================================ */}
-          {/* 5. INTEGRATED JOURNEY & PASSPORT STATUS                      */}
-          {/* ============================================================ */}
+          {/* CARD 1: Join Hangouts */}
           <TouchableOpacity
-            onPress={() => router.push('/(tabs)/trips')}
-            activeOpacity={0.88}
-            style={styles.journeyStatusWrapper}
+            onPress={() => router.push('/hangouts')}
+            activeOpacity={0.9}
+            style={styles.featureCard}
+            accessibilityRole="button"
+            accessibilityLabel="Join Hangouts"
           >
-            <GlassCard material="light" style={styles.journeyStatusCard}>
-              <View style={styles.journeyStatusHeader}>
-                <View style={styles.journeyStatusHeaderLeft}>
-                  <Ionicons name="navigate-outline" size={13} color="#B99A5E" />
-                  <Text style={styles.journeyStatusEyebrow}>YOUR JOURNEYS & PASSPORT</Text>
+            <LinearGradient
+              colors={['#FFFFFF', '#F7FBFF', '#E4F1FF']}
+              locations={[0, 0.58, 1]}
+              start={{ x: 0, y: 0.2 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.featureCardGradient}
+            >
+              {/* Soft blue wave accent in bottom-right corner */}
+              <Svg
+                width={140}
+                height={70}
+                viewBox="0 0 140 70"
+                style={styles.featureCornerWave}
+                pointerEvents="none"
+              >
+                <Path
+                  d="M20 70 C65 62, 105 40, 140 12 L140 70 Z"
+                  fill="rgba(10, 132, 255, 0.14)"
+                />
+              </Svg>
+
+              <View style={styles.featureCardRow}>
+                <View style={styles.featureIconBadge}>
+                  <Svg width={24} height={24} viewBox="0 0 24 24" fill="none">
+                    <Circle cx="12" cy="8.5" r="3" stroke="#0A84FF" strokeWidth="1.9" />
+                    <Path
+                      d="M6.8 18.5C6.8 15.6 9.1 13.5 12 13.5C14.9 13.5 17.2 15.6 17.2 18.5"
+                      stroke="#0A84FF"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                    />
+                    <Circle cx="5.5" cy="10" r="2.1" stroke="#0A84FF" strokeWidth="1.7" />
+                    <Path
+                      d="M2.5 17.5C2.5 15.6 3.8 14.3 5.7 14.3"
+                      stroke="#0A84FF"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                    />
+                    <Circle cx="18.5" cy="10" r="2.1" stroke="#0A84FF" strokeWidth="1.7" />
+                    <Path
+                      d="M21.5 17.5C21.5 15.6 20.2 14.3 18.3 14.3"
+                      stroke="#0A84FF"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                    />
+                  </Svg>
                 </View>
-                <View style={styles.journeyStatusBadge}>
-                  <View style={[styles.journeyStatusDot, { backgroundColor: isVerified ? '#33463C' : '#B99A5E' }]} />
-                  <Text style={styles.journeyStatusBadgeText}>
-                    {isVerified ? 'VERIFIED EXPLORER' : 'MEMBER'}
+
+                <View style={styles.featureDivider} />
+
+                <View style={styles.featureTextCol}>
+                  <Text style={styles.featureTitle}>Join Hangouts</Text>
+                  <Text style={styles.featureDescription}>
+                    Meet new people and be part of exciting hangouts nearby.
                   </Text>
                 </View>
-              </View>
 
-              <View style={styles.journeyStatusMetricsRow}>
-                <View style={styles.journeyMetricItem}>
-                  <Text style={styles.journeyMetricNumber}>{summaryStats.upcomingCount}</Text>
-                  <Text style={styles.journeyMetricLabel}>Active Trips</Text>
-                </View>
-                <View style={styles.journeyMetricDivider} />
-                <View style={styles.journeyMetricItem}>
-                  <Text style={styles.journeyMetricNumber}>{summaryStats.traveledCount}</Text>
-                  <Text style={styles.journeyMetricLabel}>Places Explored</Text>
-                </View>
-                <View style={styles.journeyMetricDivider} />
-                <View style={styles.journeyMetricItem}>
-                  <Text style={styles.journeyMetricNumber}>{summaryStats.connectionsCount}</Text>
-                  <Text style={styles.journeyMetricLabel}>Matches</Text>
-                </View>
-                <View style={styles.journeyMetricDivider} />
-                <View style={styles.journeyMetricItem}>
-                  <Text style={styles.journeyMetricNumber}>{trustScorePercentage}%</Text>
-                  <Text style={styles.journeyMetricLabel}>Trust Rating</Text>
+                <View style={styles.featureArrowCircle}>
+                  <Ionicons name="arrow-forward" size={18} color="#0A84FF" />
                 </View>
               </View>
-            </GlassCard>
+            </LinearGradient>
+          </TouchableOpacity>
+
+          {/* CARD 2: Join a Trip */}
+          <TouchableOpacity
+            onPress={() => router.push('/(tabs)/trips')}
+            activeOpacity={0.9}
+            style={styles.featureCard}
+            accessibilityRole="button"
+            accessibilityLabel="Join a Trip"
+          >
+            <LinearGradient
+              colors={['#FFFFFF', '#F7FBFF', '#E4F1FF']}
+              locations={[0, 0.58, 1]}
+              start={{ x: 0, y: 0.2 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.featureCardGradient}
+            >
+              {/* Soft blue wave accent in bottom-right corner */}
+              <Svg
+                width={140}
+                height={70}
+                viewBox="0 0 140 70"
+                style={styles.featureCornerWave}
+                pointerEvents="none"
+              >
+                <Path
+                  d="M20 70 C65 62, 105 40, 140 12 L140 70 Z"
+                  fill="rgba(10, 132, 255, 0.14)"
+                />
+              </Svg>
+
+              <View style={styles.featureCardRow}>
+                <View style={styles.featureIconBadge}>
+                  <Svg width={24} height={24} viewBox="0 0 24 24" fill="none">
+                    <Path
+                      d="M3 17.5L8.2 9.2C8.7 8.4 9.9 8.4 10.4 9.2L13.5 14.2M12.2 12.2L15.1 7.6C15.6 6.8 16.8 6.8 17.3 7.6L21 17.5H3Z"
+                      stroke="#0A84FF"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </Svg>
+                </View>
+
+                <View style={styles.featureDivider} />
+
+                <View style={styles.featureTextCol}>
+                  <Text style={styles.featureTitle}>Join a Trip</Text>
+                  <Text style={styles.featureDescription}>
+                    Discover upcoming trips and travel with like-minded explorers.
+                  </Text>
+                </View>
+
+                <View style={styles.featureArrowCircle}>
+                  <Ionicons name="arrow-forward" size={18} color="#0A84FF" />
+                </View>
+              </View>
+            </LinearGradient>
           </TouchableOpacity>
 
           {/* ============================================================ */}
-          {/* 6. TRAVEL STYLES SELECTOR                                    */}
+          {/* 4. TRENDING DESTINATIONS (Coorg, Goa, Manali)                 */}
           {/* ============================================================ */}
-          <View style={styles.sectionHeaderRow}>
-            <View>
-              <Text style={styles.sectionTitle}>Travel Styles</Text>
-              <Text style={styles.sectionSubtitle}>Filter expeditions by atmosphere</Text>
-            </View>
-          </View>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.preferenceChipsScroll}
-          >
-            {PREFERENCE_CHIPS.map((chip) => (
-              <FilterChip
-                key={chip}
-                label={chip}
-                selected={selectedPreference === chip}
-                onPress={() => handleSelectPreference(chip)}
-              />
-            ))}
-          </ScrollView>
-
-          {/* ============================================================ */}
-          {/* 7. DIGITAL ATLAS OF INDIA (INDIA TRAVEL MAP)                 */}
-          {/* ============================================================ */}
-          <View style={[styles.sectionHeaderRow, { marginTop: 38 }]}>
-            <View style={{ flex: 1, paddingRight: 12 }}>
-              <Text style={styles.sectionTitle}>Digital Atlas of India</Text>
-              <Text style={styles.sectionSubtitle}>
-                Interactive atlas • 28 States & 8 Union Territories
-              </Text>
-            </View>
-            <TouchableOpacity
-              onPress={() => {
-                setSelectedDestinationForDetail(selectedState);
-                setDestinationDetailModalVisible(true);
-              }}
-              style={styles.sectionLinkBtn}
-              activeOpacity={0.7}
-            >
-              <Text style={styles.sectionLinkText}>Explore {selectedState}</Text>
-              <Ionicons name="sparkles" size={12} color="#B99A5E" style={{ marginLeft: 4 }} />
-            </TouchableOpacity>
-          </View>
-
-          <IndiaTravelMap
-            selectedState={selectedState}
-            onSelectState={(st) => setSelectedState(st)}
-            userState={userLocation?.state}
-          />
-
-          {/* ============================================================ */}
-          {/* 8. CURATED DESTINATIONS IN SELECTED STATE                   */}
-          {/* ============================================================ */}
-          <View style={[styles.sectionHeaderRow, { marginTop: 40 }]}>
-            <View style={{ flex: 1, paddingRight: 12 }}>
-              <Text style={styles.sectionTitle}>Curated in {selectedState}</Text>
-              <Text style={styles.sectionSubtitle} numberOfLines={1}>
-                {stateDestinations.length} popular hubs with active solo travelers
-              </Text>
-            </View>
-            <TouchableOpacity
-              onPress={() => handleExplorePlace(selectedState)}
-              style={styles.sectionLinkBtn}
-              activeOpacity={0.7}
-            >
-              <Text style={styles.sectionLinkText}>View all</Text>
-              <Ionicons name="chevron-forward" size={13} color="#171817" />
-            </TouchableOpacity>
-          </View>
-
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.destinationsScroll}
-          >
-            {stateDestinations.map((city) => (
+          <View style={styles.destinationsSection}>
+            <View style={styles.destinationsHeaderRow}>
+              <Text style={styles.destinationsSectionTitle}>Trending Destinations</Text>
               <TouchableOpacity
-                key={city.id}
-                onPress={() => handleExplorePlace(city.name)}
-                activeOpacity={0.88}
-                style={[styles.editorialCityCard, SHADOWS.card]}
+                onPress={() => router.push('/destinations')}
+                activeOpacity={0.75}
+                style={styles.seeAllBtn}
+                accessibilityRole="button"
+                accessibilityLabel="See all trending destinations"
               >
-                <Image
-                  source={
-                    LOCAL_CITY_IMAGES[city.id] ||
-                    LOCAL_CITY_IMAGES[city.name.toLowerCase()] ||
-                    { uri: city.image }
-                  }
-                  style={styles.editorialCityImage}
-                  resizeMode="cover"
-                />
-                <LinearGradient
-                  colors={['transparent', 'rgba(23, 24, 23, 0.40)', 'rgba(23, 24, 23, 0.92)']}
-                  style={StyleSheet.absoluteFillObject}
-                />
-
-                <View style={styles.editorialTypePill}>
-                  <Text style={styles.editorialTypeText}>{city.type}</Text>
-                </View>
-
-                <View style={styles.editorialBottomContent}>
-                  <Text style={styles.editorialCityName}>{city.name}</Text>
-                  <Text style={styles.editorialCityState}>{city.state}</Text>
-                  <Text style={styles.editorialCityDesc} numberOfLines={2}>
-                    {city.description}
-                  </Text>
-                  <View style={styles.editorialActionRow}>
-                    <Text style={styles.editorialActionText}>Discover companions</Text>
-                    <Ionicons name="arrow-forward" size={12} color="#E6D5AF" />
-                  </View>
-                </View>
+                <Text style={styles.seeAllText}>See All</Text>
+                <Ionicons name="arrow-forward" size={13} color="#0A84FF" style={{ marginLeft: 4 }} />
               </TouchableOpacity>
-            ))}
-          </ScrollView>
-
-          {/* ============================================================ */}
-          {/* 9. EXPLORE INDIA (FAMOUS PLACES & WONDERS)                   */}
-          {/* ============================================================ */}
-          <View style={[styles.sectionHeaderRow, { marginTop: 42 }]}>
-            <View style={{ flex: 1, paddingRight: 12 }}>
-              <Text style={styles.sectionTitle}>Iconic Wonders</Text>
-              <Text style={styles.sectionSubtitle}>
-                Heritage citadels, sacred rivers & pristine landscapes
-              </Text>
             </View>
-            <TouchableOpacity
-              onPress={() => router.push('/(tabs)/discovery')}
-              style={styles.sectionLinkBtn}
-              activeOpacity={0.7}
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.destinationsScrollContent}
             >
-              <Text style={styles.sectionLinkText}>All wonders</Text>
-              <Ionicons name="chevron-forward" size={13} color="#171817" />
-            </TouchableOpacity>
-          </View>
-
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.famousChipsScroll}
-          >
-            {FAMOUS_CATEGORIES.map((cat) => (
-              <FilterChip
-                key={cat}
-                label={cat}
-                selected={famousCategory === cat}
-                onPress={() => setFamousCategory(cat)}
-              />
-            ))}
-          </ScrollView>
-
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.destinationsScroll}
-          >
-            {filteredFamousPlaces.slice(0, 8).map((place) => (
-              <TouchableOpacity
-                key={place.id}
-                onPress={() => handleExplorePlace(place.city || place.name)}
-                activeOpacity={0.88}
-                style={[styles.editorialFamousCard, SHADOWS.card]}
-              >
-                <Image
-                  source={
-                    LOCAL_CITY_IMAGES[place.id] ||
-                    LOCAL_CITY_IMAGES[place.name?.toLowerCase()] ||
-                    LOCAL_CITY_IMAGES[place.city?.toLowerCase()] ||
-                    (place.id === 'hampi-ruins'
-                      ? require('../../assets/images/journal_hampi.jpg')
-                      : place.id === 'dal-lake'
-                      ? require('../../assets/images/dest_kashmir.jpg')
-                      : { uri: place.image })
-                  }
-                  style={styles.editorialFamousImage}
-                  resizeMode="cover"
-                />
-                <LinearGradient
-                  colors={['transparent', 'rgba(23, 24, 23, 0.40)', 'rgba(23, 24, 23, 0.92)']}
-                  style={StyleSheet.absoluteFillObject}
-                />
-
-                <View style={styles.famousBadgePill}>
-                  <Text style={styles.famousBadgeText}>{place.category}</Text>
-                </View>
-
-                <View style={styles.editorialBottomContent}>
-                  <Text style={styles.editorialCityName}>{place.name}</Text>
-                  <View style={styles.famousLocationRow}>
-                    <Ionicons name="location-sharp" size={11} color="#E6D5AF" />
-                    <Text style={styles.famousLocationText}>
-                      {place.city}, {place.state}
-                    </Text>
-                  </View>
-                  <Text style={styles.editorialCityDesc} numberOfLines={2}>
-                    {place.description}
-                  </Text>
-                </View>
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
-
-          {/* ============================================================ */}
-          {/* 10. ACTIVE JOURNEYS & COMMUNITY TRAVELERS                    */}
-          {/* ============================================================ */}
-          {communityTrips.length > 0 && (
-            <View style={{ marginTop: 42 }}>
-              <View style={styles.sectionHeaderRow}>
-                <View style={{ flex: 1, paddingRight: 12 }}>
-                  <Text style={styles.sectionTitle}>Travelers Heading Out</Text>
-                  <Text style={styles.sectionSubtitle}>
-                    Verified members with upcoming itineraries
-                  </Text>
-                </View>
+              {HOMEPAGE_TRENDING_DESTINATIONS.map((dest) => (
                 <TouchableOpacity
-                  onPress={() => router.push('/(tabs)/discovery')}
-                  style={styles.sectionLinkBtn}
+                  key={dest.id}
+                  onPress={() => router.push(`/destinations/${dest.id}`)}
+                  activeOpacity={0.9}
+                  style={styles.destCard}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${dest.name}, ${dest.state}`}
                 >
-                  <Text style={styles.sectionLinkText}>Explore</Text>
-                  <Ionicons name="chevron-forward" size={13} color="#171817" />
-                </TouchableOpacity>
-              </View>
-
-              {communityTrips.map((cTrip) => {
-                const traveler = cTrip.users || {};
-                return (
-                  <TouchableOpacity
-                    key={cTrip.id}
-                    onPress={() => router.push('/(tabs)/discovery')}
-                    activeOpacity={0.85}
-                    style={styles.communityCardWrapper}
-                  >
-                    <GlassCard material="pearl" style={styles.communityGlassCard}>
-                      <Avatar
-                        uri={traveler.avatar_url}
-                        name={traveler.name || 'Traveler'}
-                        size={42}
-                        verified={traveler.verification_status === 'verified'}
-                        ringVariant="gold"
-                      />
-                      <View style={styles.communityCardInfo}>
-                        <View style={styles.communityNameRow}>
-                          <Text style={styles.communityTravelerName}>
-                            {traveler.name || 'Traveler'}
-                          </Text>
-                          <Text style={styles.communityHeadingTo}>
-                            heading to {cTrip.destination}
-                          </Text>
-                        </View>
-                        <Text style={styles.communityDates}>
-                          {formatTripDateRangeIN(cTrip.date_from, cTrip.date_to)}
-                        </Text>
-                      </View>
-                      <View style={styles.communityConnectBtn}>
-                        <Text style={styles.communityConnectText}>Connect</Text>
-                      </View>
-                    </GlassCard>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          )}
-
-          {/* ============================================================ */}
-          {/* 11. YOUR UPCOMING EXPEDITIONS                                */}
-          {/* ============================================================ */}
-          <View style={[styles.sectionHeaderRow, { marginTop: 42 }]}>
-            <View style={{ flex: 1, paddingRight: 12 }}>
-              <Text style={styles.sectionTitle}>Your Journeys</Text>
-              <Text style={styles.sectionSubtitle}>
-                Itineraries active for traveler matching
-              </Text>
-            </View>
-            <TouchableOpacity
-              onPress={() => router.push('/(tabs)/trips')}
-              style={styles.sectionLinkBtn}
-              activeOpacity={0.7}
-            >
-              <Text style={styles.sectionLinkText}>Manage</Text>
-              <Ionicons name="chevron-forward" size={13} color="#171817" />
-            </TouchableOpacity>
-          </View>
-
-          {upcomingTrips.length > 0 ? (
-            upcomingTrips.map((trip) => {
-              const destImage = getDestinationImage(trip.destination);
-              const formattedDates = formatTripDateRangeIN(trip.date_from, trip.date_to);
-
-              return (
-                <TouchableOpacity
-                  key={trip.id}
-                  onPress={() => router.push('/(tabs)/trips')}
-                  activeOpacity={0.85}
-                  style={styles.upcomingCardWrapper}
-                >
-                  <GlassCard material="pearl" style={styles.upcomingGlassCard}>
-                    <Image source={destImage} style={styles.upcomingThumb} resizeMode="cover" />
-                    <View style={styles.upcomingInfo}>
-                      <Text style={styles.upcomingDestination} numberOfLines={1}>
-                        {trip.destination}
-                      </Text>
-                      <Text style={styles.upcomingDatesText}>{formattedDates}</Text>
-                      <View style={styles.upcomingStyleTag}>
-                        <Text style={styles.upcomingStyleTagText}>
-                          {trip.travel_style || 'Culture & Exploration'}
-                        </Text>
-                      </View>
+                  <Image
+                    source={dest.image}
+                    style={styles.destCardImage}
+                    resizeMode="cover"
+                  />
+                  <LinearGradient
+                    colors={['transparent', 'rgba(5, 16, 32, 0.86)']}
+                    locations={[0.42, 1]}
+                    style={StyleSheet.absoluteFillObject}
+                  />
+                  <View style={styles.destCardBottom}>
+                    <Text style={styles.destCardName} numberOfLines={1}>{dest.name}</Text>
+                    <View style={styles.destCardLocRow}>
+                      <Ionicons name="location-outline" size={11} color="rgba(255, 255, 255, 0.9)" />
+                      <Text style={styles.destCardLocText} numberOfLines={1}>{dest.state}</Text>
                     </View>
-                    <View style={styles.upcomingActiveBadge}>
-                      <View style={styles.activeBeaconDot} />
-                      <Text style={styles.activeBeaconText}>Active</Text>
-                    </View>
-                  </GlassCard>
-                </TouchableOpacity>
-              );
-            })
-          ) : (
-            <GlassCard material="light" style={styles.emptyTripsCard}>
-              <View style={styles.emptyTripsIconWrap}>
-                <Ionicons name="airplane-outline" size={24} color="#B99A5E" />
-              </View>
-              <Text style={styles.emptyTripsTitle}>No upcoming expeditions yet</Text>
-              <Text style={styles.emptyTripsSubtitle}>
-                Post your travel dates to connect with verified companions heading to the same destination.
-              </Text>
-              <TouchableOpacity
-                onPress={() => router.push('/(tabs)/trips')}
-                style={styles.emptyPlanBtn}
-                activeOpacity={0.85}
-              >
-                <Text style={styles.emptyPlanBtnText}>+ Plan Your Expedition</Text>
-              </TouchableOpacity>
-            </GlassCard>
-          )}
-
-          {/* ============================================================ */}
-          {/* 12. POPULAR PLACES ACROSS THE SUBCONTINENT                   */}
-          {/* ============================================================ */}
-          <View style={[styles.sectionHeaderRow, { marginTop: 42 }]}>
-            <View style={{ flex: 1, paddingRight: 12 }}>
-              <Text style={styles.sectionTitle}>Popular Across India</Text>
-              <Text style={styles.sectionSubtitle}>
-                Destinations favored by active solo travelers
-              </Text>
-            </View>
-            <TouchableOpacity
-              onPress={() => router.push('/(tabs)/discovery')}
-              style={styles.sectionLinkBtn}
-              activeOpacity={0.7}
-            >
-              <Text style={styles.sectionLinkText}>Explore</Text>
-              <Ionicons name="chevron-forward" size={13} color="#171817" />
-            </TouchableOpacity>
-          </View>
-
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.popularPlacesScroll}
-          >
-            {POPULAR_PLACES.map((place) => (
-              <TouchableOpacity
-                key={place.id}
-                onPress={() => handleExplorePlace(place.name)}
-                activeOpacity={0.88}
-                style={[styles.editorialCityCard, SHADOWS.card]}
-              >
-                <Image source={place.image} style={styles.editorialCityImage} resizeMode="cover" />
-                <LinearGradient
-                  colors={['transparent', 'rgba(23, 24, 23, 0.40)', 'rgba(23, 24, 23, 0.92)']}
-                  style={StyleSheet.absoluteFillObject}
-                />
-
-                <View style={styles.placeRatingBadge}>
-                  <Ionicons name="star" size={10} color="#B99A5E" />
-                  <Text style={styles.placeRatingText}>{place.rating.toFixed(2)}</Text>
-                </View>
-
-                <View style={styles.editorialBottomContent}>
-                  <Text style={styles.editorialCityName}>{place.name}</Text>
-                  <Text style={styles.editorialCityState}>
-                    {place.state ? `${place.state}, India` : place.country}
-                  </Text>
-                  <View style={styles.editorialActionRow}>
-                    <Ionicons name="people-outline" size={12} color="#E6D5AF" />
-                    <Text style={styles.editorialActionText}>
-                      {place.travelersCount} travelers on MaybeWe
-                    </Text>
                   </View>
-                </View>
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </View>
         </ScrollView>
-
         {/* ============================================================ */}
-        {/* LUXURY LOCATION CONTROL CENTER MODAL                         */}
+        {/* TRAVEL BASE CALIBRATION / LOCATION PICKER MODAL              */}
         {/* ============================================================ */}
         <Modal
           visible={showLocationPicker}
@@ -1567,235 +1590,217 @@ export default function HomeDashboardScreen() {
                 if (e && e.stopPropagation) e.stopPropagation();
               }}
             >
-              {/* Modal Header */}
+              {/* Header */}
               <View style={styles.modalHeaderRow}>
                 <View style={styles.modalHeaderLeft}>
-                  <View style={styles.modalHeaderIconBadge}>
-                    <Ionicons name="location-sharp" size={18} color="#B99A5E" />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.modalTitle}>Travel Base Calibration</Text>
-                    <Text style={styles.modalSubtitle} numberOfLines={1}>
-                      Calibrate your current Indian hub & nearby companions
-                    </Text>
-                  </View>
+                  <Text style={styles.modalTitle}>Choose your travel base</Text>
+                  <Text style={styles.modalSubtitle} numberOfLines={2}>
+                    {userLocation?.city
+                      ? `Current base: ${userLocation.locality ? `${userLocation.locality}, ` : ''}${userLocation.parentCity || userLocation.city}${userLocation.state ? `, ${userLocation.state}` : ''}${userLocation.isLowAccuracy ? ' (Approximate)' : ''}`
+                      : 'Select your Indian travel hub or home city'}
+                  </Text>
                 </View>
                 <TouchableOpacity
                   style={styles.modalCloseBtn}
                   onPress={() => setShowLocationPicker(false)}
                   {...(Platform.OS === 'web' ? { onClick: () => setShowLocationPicker(false) } : {})}
                   activeOpacity={0.7}
-                  accessibilityLabel="Close location control center"
+                  accessibilityLabel="Close location picker"
                 >
                   <Ionicons name="close" size={18} color="#171817" />
                 </TouchableOpacity>
               </View>
 
-              {/* Active Base Hero Card */}
-              <View style={styles.modalActiveHeroCard}>
-                <View style={styles.modalActiveHeroLeft}>
-                  <View style={styles.modalActiveHeroIconWrap}>
-                    <Ionicons name="navigate" size={18} color="#B99A5E" />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.modalActiveHeroLabel}>CURRENT ACTIVE BASE</Text>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <Text style={styles.modalActiveHeroCity}>{userLocation?.city || 'No Base Selected'}</Text>
-                      {userLocation?.state && (
-                        <View style={styles.modalActiveStateTag}>
-                          <Text style={styles.modalActiveStateTagText}>{userLocation.state}</Text>
-                        </View>
-                      )}
-                    </View>
-                    <Text style={styles.modalActiveHeroDistrict} numberOfLines={1}>
-                      {userLocation.district ? `${userLocation.district} District • ` : ''}India Travel Base
-                    </Text>
-                  </View>
-                </View>
-                <View style={styles.modalActiveBeaconBadge}>
-                  <View style={styles.modalActiveBeaconDot} />
-                  <Text style={styles.modalActiveBeaconText}>Active</Text>
-                </View>
-              </View>
-
-              {/* Auto-Detect (GPS) Button */}
+              {/* Primary Action: Auto-Detect Location (GPS) */}
               <TouchableOpacity
-                style={styles.modalAutoDetectBtn}
+                style={[
+                  styles.modalAutoDetectBtn,
+                  locating && styles.modalAutoDetectBtnLoading,
+                ]}
                 onPress={() => detectDeviceLocation(true)}
                 {...(Platform.OS === 'web' ? { onClick: () => detectDeviceLocation(true) } : {})}
                 disabled={locating}
                 activeOpacity={0.85}
               >
-                {locating ? (
-                  <ActivityIndicator size="small" color="#171817" style={{ marginRight: 6 }} />
-                ) : (
-                  <Ionicons name="locate" size={16} color="#171817" style={{ marginRight: 6 }} />
-                )}
-                <Text style={styles.modalAutoDetectBtnText}>
-                  {locating ? 'Calibrating Coordinates...' : 'Auto-Detect Base (GPS)'}
-                </Text>
+                <View style={styles.modalAutoDetectIconBox}>
+                  {locating ? (
+                    <ActivityIndicator size="small" color="#171817" />
+                  ) : (
+                    <Ionicons name="navigate" size={17} color="#171817" />
+                  )}
+                </View>
+                <View style={styles.modalAutoDetectTextBox}>
+                  <Text style={styles.modalAutoDetectTitle}>
+                    {locating ? 'Acquiring Device GPS...' : 'Auto-Detect Current Location'}
+                  </Text>
+                  <Text style={styles.modalAutoDetectSub}>
+                    {locating ? 'Resolving neighborhood & city coordinates' : 'Calibrate base using device sensor'}
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={16} color="#77766F" />
               </TouchableOpacity>
 
-              {/* Search Bar */}
+              {/* Location Error / Notice Banner */}
+              {locationError ? (
+                <View style={styles.modalErrorBanner}>
+                  <Ionicons name="information-circle-outline" size={16} color="#9C4444" />
+                  <Text style={styles.modalErrorBannerText}>{locationError}</Text>
+                  <TouchableOpacity
+                    onPress={() => setLocationError(null)}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <Ionicons name="close" size={14} color="#9C4444" />
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+
+              {/* Modern Search Bar */}
               <View style={styles.modalSearchWrap}>
-                <Ionicons name="search" size={16} color="#77766F" />
+                <Ionicons name="search" size={17} color="#77766F" />
                 <TextInput
                   style={styles.modalSearchInput}
-                  placeholder="Search 100+ Indian cities, districts, states..."
-                  placeholderTextColor="#77766F"
+                  placeholder="Search Indian cities, districts, states..."
+                  placeholderTextColor="#8C8A82"
                   value={locationSearchQuery}
-                  onChangeText={setLocationSearchQuery}
+                  onChangeText={(t) => {
+                    setLocationSearchQuery(t);
+                    if (locationError) setLocationError(null);
+                  }}
                   autoCorrect={false}
+                  autoCapitalize="none"
                 />
                 {locationSearchQuery.length > 0 && (
-                  <TouchableOpacity onPress={() => setLocationSearchQuery('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <TouchableOpacity
+                    onPress={() => setLocationSearchQuery('')}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
                     <Ionicons name="close-circle" size={16} color="#77766F" />
                   </TouchableOpacity>
                 )}
               </View>
 
-              {/* Region Filter Selector */}
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                style={styles.modalRegionFilterScroll}
-                contentContainerStyle={{ paddingRight: 8, gap: 6 }}
-              >
-                {['All', 'South', 'North', 'West', 'East', 'Central', 'North-East'].map((region) => {
-                  const isActive = locationRegionFilter === region;
-                  return (
-                    <TouchableOpacity
-                      key={region}
-                      onPress={() => setLocationRegionFilter(region)}
-                      {...(Platform.OS === 'web' ? { onClick: () => setLocationRegionFilter(region) } : {})}
-                      style={[
-                        styles.modalRegionPill,
-                        isActive ? styles.modalRegionPillActive : styles.modalRegionPillInactive,
-                      ]}
-                      activeOpacity={0.75}
-                    >
-                      <Text
-                        style={[
-                          styles.modalRegionPillText,
-                          isActive ? { color: '#FBFAF7', fontWeight: '700' } : { color: '#45453F' },
-                        ]}
-                      >
-                        {region === 'All' ? 'All India' : region}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-
-              {/* Popular Hubs Quick Bar */}
-              <View style={styles.modalSubHeaderRow}>
-                <Text style={styles.modalSectionHeading}>Popular Travel Hubs</Text>
-                <Text style={styles.modalSectionCount}>{POPULAR_HUBS.length} Hubs</Text>
+              {/* Popular States Horizontal Scroll Selector */}
+              <View style={styles.modalSectionHeader}>
+                <Text style={styles.modalSectionTitle}>Popular States</Text>
+                <Text style={styles.modalSectionSubTitle}>
+                  {selectedState}
+                </Text>
               </View>
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
-                style={styles.modalQuickHubsScroll}
-                contentContainerStyle={{ paddingRight: 10, gap: 6 }}
+                style={styles.modalStatesScroll}
+                contentContainerStyle={styles.modalStatesScrollContent}
               >
-                {POPULAR_HUBS.map((hub) => {
-                  const isCurrent = userLocation.city === hub.name;
+                {popularStatesList.map((stateObj) => {
+                  const isSelected = selectedState.toLowerCase() === stateObj.name.toLowerCase();
                   return (
                     <TouchableOpacity
-                      key={hub.name}
+                      key={`state-chip-${stateObj.id || stateObj.name}`}
                       style={[
-                        styles.modalQuickHubChip,
-                        isCurrent && styles.modalQuickHubChipActive,
+                        styles.modalStateChip,
+                        isSelected && styles.modalStateChipActive,
                       ]}
-                      onPress={() => handleSelectLocation(hub)}
-                      {...(Platform.OS === 'web' ? { onClick: () => handleSelectLocation(hub) } : {})}
-                      activeOpacity={0.7}
+                      onPress={() => {
+                        setSelectedState(stateObj.name);
+                        if (locationSearchQuery) setLocationSearchQuery('');
+                      }}
+                      {...(Platform.OS === 'web' ? { onClick: () => {
+                        setSelectedState(stateObj.name);
+                        if (locationSearchQuery) setLocationSearchQuery('');
+                      } } : {})}
+                      activeOpacity={0.72}
                     >
+                      {isSelected && <View style={styles.modalStateDotActive} />}
                       <Text
                         style={[
-                          styles.modalQuickHubChipText,
-                          isCurrent ? { color: '#B99A5E', fontWeight: '700' } : { color: '#171817' },
+                          styles.modalStateChipText,
+                          isSelected && styles.modalStateChipTextActive,
                         ]}
                       >
-                        📍 {hub.name}
+                        {stateObj.name}
                       </Text>
                     </TouchableOpacity>
                   );
                 })}
               </ScrollView>
 
-              {/* Filtered Cities / States List */}
-              <View style={styles.modalSubHeaderRow}>
-                <Text style={styles.modalSectionHeading}>
+              {/* State → Popular Cities / Destinations List */}
+              <View style={styles.modalSectionHeader}>
+                <Text style={styles.modalSectionTitle}>
                   {locationSearchQuery
-                    ? `Matching Results (${filteredLocationResults.length})`
-                    : `${locationRegionFilter === 'All' ? 'Indian Destinations' : locationRegionFilter + ' India'} (${filteredLocationResults.length})`}
+                    ? `Search Results (${filteredLocationResults.length})`
+                    : `Destinations in ${selectedState} (${filteredLocationResults.length})`}
                 </Text>
               </View>
               <ScrollView
                 style={styles.modalResultsList}
+                contentContainerStyle={{ paddingBottom: 6 }}
                 showsVerticalScrollIndicator={true}
                 nestedScrollEnabled={true}
               >
-                {filteredLocationResults.map((item) => {
-                  const isCurrent = userLocation.city === item.name;
-                  return (
-                    <TouchableOpacity
-                      key={`${item.id || item.name}-${item.state}`}
-                      style={[
-                        styles.modalCityItem,
-                        isCurrent && styles.modalCityItemActive,
-                      ]}
-                      onPress={() => handleSelectLocation(item)}
-                      {...(Platform.OS === 'web' ? { onClick: () => handleSelectLocation(item) } : {})}
-                      activeOpacity={0.75}
-                    >
-                      <View style={styles.modalCityItemLeft}>
-                        <View style={[styles.modalCityPin, isCurrent && styles.modalCityPinActive]}>
-                          <Ionicons
-                            name="location-sharp"
-                            size={14}
-                            color={isCurrent ? '#B99A5E' : '#171817'}
-                          />
-                        </View>
-                        <View style={{ flex: 1, marginRight: 8 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                            <Text
-                              style={[
-                                styles.modalCityName,
-                                { color: isCurrent ? '#B99A5E' : '#171817' },
-                              ]}
-                            >
-                              {item.name}
-                            </Text>
-                            {item.name.toLowerCase() === (userLocation.city || '').toLowerCase() && (
-                              <View style={styles.modalPresentTag}>
-                                <Text style={styles.modalPresentTagText}>Active Base</Text>
-                              </View>
-                            )}
+                {filteredLocationResults.length === 0 ? (
+                  <View style={styles.modalEmptyWrap}>
+                    <Ionicons name="location-outline" size={32} color="#A9A49A" />
+                    <Text style={styles.modalEmptyText}>No destinations found</Text>
+                    <Text style={styles.modalEmptySub}>
+                      {locationSearchQuery
+                        ? 'Try searching for another city, district or state'
+                        : `No registered travel bases for ${selectedState} yet`}
+                    </Text>
+                  </View>
+                ) : (
+                  filteredLocationResults.map((item) => {
+                    const isCurrent = userLocation.city?.toLowerCase() === item.name.toLowerCase();
+                    return (
+                      <TouchableOpacity
+                        key={`city-item-${item.id || item.name}-${item.state}`}
+                        style={[
+                          styles.modalCityItem,
+                          isCurrent && styles.modalCityItemActive,
+                        ]}
+                        onPress={() => handleSelectLocation(item)}
+                        {...(Platform.OS === 'web' ? { onClick: () => handleSelectLocation(item) } : {})}
+                        activeOpacity={0.75}
+                      >
+                        <View style={styles.modalCityItemLeft}>
+                          <View style={[styles.modalCityPin, isCurrent && styles.modalCityPinActive]}>
+                            <Ionicons
+                              name={isCurrent ? 'checkmark' : 'location-outline'}
+                              size={15}
+                              color={isCurrent ? '#171817' : '#57564F'}
+                            />
                           </View>
-                          <Text style={styles.modalCityState} numberOfLines={1}>
-                            {item.district ? `${item.district} • ${item.state}` : item.state}
+                          <View style={{ flex: 1, marginRight: 8 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                              <Text
+                                style={[
+                                  styles.modalCityName,
+                                  isCurrent && styles.modalCityNameActive,
+                                ]}
+                              >
+                                {item.name}
+                              </Text>
+                              {isCurrent && (
+                                <View style={styles.modalPresentTag}>
+                                  <Text style={styles.modalPresentTagText}>Active Base</Text>
+                                </View>
+                              )}
+                            </View>
+                            <Text style={styles.modalCityState} numberOfLines={1}>
+                              {item.district ? `${item.district} • ${item.state}` : item.state}
+                            </Text>
+                          </View>
+                        </View>
+                        <View style={styles.modalCityBadge}>
+                          <Text style={styles.modalCityBadgeText}>
+                            {item.state || 'India'}
                           </Text>
                         </View>
-                      </View>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        {isCurrent ? (
-                          <View style={styles.modalActiveInlineTag}>
-                            <Ionicons name="checkmark-circle" size={12} color="#33463C" />
-                            <Text style={styles.modalActiveInlineTagText}>Active</Text>
-                          </View>
-                        ) : (
-                          <View style={styles.modalCityBadge}>
-                            <Text style={styles.modalCityBadgeText}>
-                              {item.type || 'Destination'}
-                            </Text>
-                          </View>
-                        )}
-                      </View>
-                    </TouchableOpacity>
-                  );
-                })}
+                      </TouchableOpacity>
+                    );
+                  })
+                )}
               </ScrollView>
             </Pressable>
           </Pressable>
@@ -1855,6 +1860,37 @@ export default function HomeDashboardScreen() {
             router.push('/(tabs)/discovery');
           }}
         />
+        {/* Create Hangout Modal */}
+        <CreateHangoutModal
+          visible={createHangoutVisible}
+          onClose={() => setCreateHangoutVisible(false)}
+          onCreated={() => {
+            setCreateHangoutVisible(false);
+            loadCafesAndHangouts();
+          }}
+          initialDestination={userLocation?.city || 'Bengaluru'}
+          currentUser={user}
+        />
+
+        {/* Place Detail Modal */}
+        <PlaceDetailModal
+          visible={!!selectedPlaceDetail}
+          place={selectedPlaceDetail}
+          onClose={() => setSelectedPlaceDetail(null)}
+          onPlanHangoutHere={() => {
+            setSelectedPlaceDetail(null)
+            setCreateHangoutVisible(true);
+          }}
+        />
+
+        {/* Hangout Detail Modal */}
+        <HangoutDetailModal
+          visible={!!selectedHangoutDetail}
+          hangout={selectedHangoutDetail}
+          onClose={() => setSelectedHangoutDetail(null)}
+          currentUser={user}
+          onHangoutUpdated={() => loadCafesAndHangouts()}
+        />
       </View>
     </View>
   );
@@ -1865,797 +1901,765 @@ const styles = StyleSheet.create({
     flex: 1,
     width: '100%',
     maxWidth: '100%',
-    backgroundColor: 'transparent',
-    overflow: 'hidden',
+    backgroundColor: '#F4F8FC', // Soft light-blue background matching Chats and Trips
   },
   container: {
     flex: 1,
     width: '100%',
     maxWidth: '100%',
-    backgroundColor: 'transparent',
+    backgroundColor: '#F4F8FC',
   },
   scrollBody: {
     width: '100%',
     maxWidth: '100%',
-    paddingHorizontal: 16,
   },
 
-  // 1. Concierge Greeting Bar
-  conciergeBar: {
+  // 1. Header (Logo & Inbox Button)
+  headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 20,
-    paddingHorizontal: 4,
+    paddingHorizontal: 20,
+    paddingBottom: 4,
+    backgroundColor: '#F4F8FC',
   },
-  conciergeLeft: {
-    flex: 1,
+  headerLogoWrapper: {
+    alignItems: 'flex-start',
+    justifyContent: 'center',
   },
-  atmospherePill: {
-    flexDirection: 'row',
+  inboxButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
-    gap: 6,
-    marginBottom: 5,
-  },
-  atmosphereDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#B99A5E',
-  },
-  atmosphereText: {
-    fontFamily: FONTS.bold,
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1.2,
-    color: '#77766F',
-  },
-  conciergeGreeting: {
-    fontFamily: FONTS.extraBold,
-    fontSize: 24,
-    fontWeight: '800',
-    letterSpacing: -0.5,
-    lineHeight: 30,
-    color: '#171817',
-  },
-  conciergeRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  locationPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: 'rgba(251, 250, 247, 0.85)',
+    justifyContent: 'center',
     borderWidth: 1,
-    borderColor: 'rgba(215, 210, 200, 0.70)',
-    borderRadius: RADII.full,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
+    borderColor: 'rgba(10, 132, 255, 0.08)',
+    position: 'relative',
     ...Platform.select({
-      web: { backdropFilter: 'blur(16px)' },
-      default: {},
+      web: {
+        boxShadow: '0 4px 14px rgba(10, 132, 255, 0.08)',
+      },
+      ios: {
+        shadowColor: '#0A84FF',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.1,
+        shadowRadius: 8,
+      },
+      android: {
+        elevation: 3,
+      },
     }),
   },
-  locationPillText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 12,
-    color: '#171817',
-    maxWidth: 90,
-  },
-  avatarButton: {
-    padding: 2,
+  inboxBlueDot: {
+    position: 'absolute',
+    top: 9,
+    right: 9,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#0A84FF',
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
   },
 
-  // 2. Editorial Prompt & Luxury Search
-  promptHeader: {
-    marginBottom: 24,
-    paddingHorizontal: 4,
+  // 2. Hero Section
+  heroSection: {
+    position: 'relative',
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 20,
+    minHeight: 196,
+    justifyContent: 'center',
+    overflow: 'hidden',
   },
-  promptTitle: {
+  heroMountainSvg: {
+    position: 'absolute',
+    bottom: -4,
+    right: -8,
+  },
+  heroPlaneSvg: {
+    position: 'absolute',
+    top: 26,
+    right: 16,
+  },
+  heroContent: {
+    zIndex: 2,
+    maxWidth: 265,
+  },
+  heroTagline: {
+    fontFamily: FONTS.bold,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 2.1,
+    color: '#60738A',
+    textTransform: 'uppercase',
+    marginBottom: 10,
+  },
+  heroHeadline: {
     fontFamily: FONTS.extraBold,
-    fontSize: 30,
+    fontSize: 38,
+    lineHeight: 42,
     fontWeight: '800',
-    lineHeight: 38,
-    letterSpacing: -0.8,
-    color: '#171817',
-    marginBottom: 6,
+    color: '#0B1B30',
+    letterSpacing: -0.6,
   },
-  promptSubtitle: {
-    fontFamily: FONTS.regular,
+  togetherWrap: {
+    marginTop: -2,
+    marginBottom: 12,
+    alignSelf: 'flex-start',
+  },
+  togetherRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+  },
+  heroHeadlineTogether: {
+    fontFamily: FONTS.extraBold,
+    fontSize: 38,
+    lineHeight: 44,
+    fontWeight: '800',
+    fontStyle: 'italic',
+    color: '#0A84FF',
+    letterSpacing: -0.6,
+  },
+  togetherBurst: {
+    marginLeft: 3,
+    marginTop: 2,
+  },
+  togetherUnderline: {
+    marginTop: -2,
+  },
+  heroSubtitle: {
+    fontFamily: FONTS.medium,
     fontSize: 14,
-    lineHeight: 22,
-    color: '#45453F',
-    marginBottom: 18,
+    lineHeight: 20,
+    color: '#60738A',
+    fontWeight: '500',
+  },
+
+  // 3. Main Feature Cards (Compact Gradient Style)
+  featureCard: {
+    marginHorizontal: 20,
+    marginBottom: 14,
+    borderRadius: 22,
+    overflow: 'hidden',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E8F1FA',
+    ...Platform.select({
+      web: {
+        boxShadow: '0 6px 20px rgba(11, 27, 48, 0.06)',
+      },
+      ios: {
+        shadowColor: '#0B1B30',
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.06,
+        shadowRadius: 12,
+      },
+      android: {
+        elevation: 3,
+      },
+    }),
+  },
+  featureCardGradient: {
+    paddingVertical: 18,
+    paddingHorizontal: 16,
+    minHeight: 116,
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  featureCornerWave: {
+    position: 'absolute',
+    right: 0,
+    bottom: 0,
+  },
+  featureCardRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  featureIconBadge: {
+    width: 50,
+    height: 50,
+    borderRadius: 15,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#EDF3FA',
+    ...Platform.select({
+      web: {
+        boxShadow: '0 3px 10px rgba(10, 132, 255, 0.1)',
+      },
+      ios: {
+        shadowColor: '#0A84FF',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.1,
+        shadowRadius: 6,
+      },
+      android: {
+        elevation: 2,
+      },
+    }),
+  },
+  featureDivider: {
+    width: 1,
+    height: 52,
+    backgroundColor: '#D6E3F0',
+    marginHorizontal: 14,
+  },
+  featureTextCol: {
+    flex: 1,
+    paddingRight: 10,
+  },
+  featureTitle: {
+    fontFamily: FONTS.extraBold,
+    fontSize: 18.5,
+    fontWeight: '800',
+    color: '#0B1B30',
+    letterSpacing: -0.3,
+    marginBottom: 4,
+  },
+  featureDescription: {
+    fontFamily: FONTS.medium,
+    fontSize: 13,
+    lineHeight: 18,
+    color: '#5B6E84',
+    fontWeight: '500',
+  },
+  featureArrowCircle: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#E8F1FA',
+    ...Platform.select({
+      web: {
+        boxShadow: '0 2px 8px rgba(11, 27, 48, 0.08)',
+      },
+      ios: {
+        shadowColor: '#0B1B30',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.08,
+        shadowRadius: 6,
+      },
+      android: {
+        elevation: 2,
+      },
+    }),
+  },
+
+  // 4. Trending Destinations
+  destinationsSection: {
+    marginTop: 6,
+    marginBottom: 20,
+  },
+  destinationsHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    marginBottom: 14,
+  },
+  destinationsSectionTitle: {
+    fontFamily: FONTS.extraBold,
+    fontSize: 19,
+    fontWeight: '800',
+    color: '#0B1B30',
+    letterSpacing: -0.3,
+  },
+  seeAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 4,
+    paddingLeft: 8,
+  },
+  seeAllText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#0A84FF',
+  },
+  destinationsScrollContent: {
+    paddingHorizontal: 20,
+    gap: 12,
+  },
+  destCard: {
+    width: 224,
+    height: 132,
+    borderRadius: 18,
+    overflow: 'hidden',
+    position: 'relative',
+    backgroundColor: '#0B1B30',
+    ...Platform.select({
+      web: {
+        boxShadow: '0 4px 14px rgba(11, 27, 48, 0.08)',
+      },
+      ios: {
+        shadowColor: '#0B1B30',
+        shadowOffset: { width: 0, height: 3 },
+        shadowOpacity: 0.1,
+        shadowRadius: 8,
+      },
+      android: {
+        elevation: 3,
+      },
+    }),
+  },
+  destCardImage: {
+    width: '100%',
+    height: '100%',
+  },
+  destCardBottom: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    paddingHorizontal: 13,
+    paddingBottom: 11,
+  },
+  destCardName: {
+    fontFamily: FONTS.bold,
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#FFFFFF',
+    marginBottom: 2,
+    letterSpacing: -0.1,
+  },
+  destCardLocRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  destCardLocText: {
+    fontFamily: FONTS.medium,
+    fontSize: 11,
+    fontWeight: '500',
+    color: 'rgba(255, 255, 255, 0.92)',
+    marginLeft: 3,
+  },
+
+  // 3. Compact Search Bar
+  searchBarWrapper: {
+    marginBottom: 16,
+    paddingHorizontal: 20,
   },
   searchBarContainer: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    height: 44,
+    paddingHorizontal: 14,
     borderWidth: 1,
-    borderColor: '#EDE5DA',
-    borderRadius: RADII['2xl'],
-    paddingLeft: 14,
-    paddingRight: 6,
-    height: 54,
-    marginBottom: 28,
+    borderColor: 'rgba(10, 132, 255, 0.10)',
     ...Platform.select({
-      web: {
-        backdropFilter: 'blur(20px) saturate(180%)',
-        boxShadow: '0 4px 16px -2px rgba(23, 24, 23, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.9)',
-      },
-      default: {},
+      web: { boxShadow: '0 2px 8px rgba(10, 132, 255, 0.05)' },
+      ios: { shadowColor: '#0A84FF', shadowOffset: { width: 0, height: 1.5 }, shadowOpacity: 0.06, shadowRadius: 5 },
+      android: { elevation: 2 },
     }),
   },
-  searchIconWrap: {
-    marginRight: 10,
+  searchIcon: {
+    marginRight: 9,
   },
   searchInput: {
     flex: 1,
-    fontFamily: FONTS.regular,
-    fontSize: 14,
-    color: '#171817',
-    height: '100%',
-    ...Platform.select({
-      web: { outlineStyle: 'none' },
-      default: {},
-    }),
-  },
-  clearSearchBtn: {
-    padding: 6,
-    marginRight: 4,
-  },
-  searchSubmitBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: RADII.xl,
-    backgroundColor: '#171817',
-    alignItems: 'center',
-    justifyContent: 'center',
-    ...Platform.select({
-      web: {
-        boxShadow: '0 2px 8px rgba(23, 24, 23, 0.15)',
-      },
-      default: {},
-    }),
-  },
-
-  // 3. Hero Experience
-  heroWrapper: {
-    borderRadius: RADII['3xl'],
-    overflow: 'hidden',
-    marginBottom: 36,
-    borderWidth: 1,
-    borderColor: 'rgba(215, 210, 200, 0.55)',
-  },
-  heroBackground: {
-    width: '100%',
-    height: 390,
-    justifyContent: 'space-between',
-    padding: 18,
-  },
-  heroImageStyle: {
-    borderRadius: RADII['3xl'],
-  },
-  heroTopTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    alignSelf: 'flex-start',
-    backgroundColor: 'rgba(23, 24, 23, 0.55)',
-    borderWidth: 1,
-    borderColor: 'rgba(230, 213, 175, 0.40)',
-    borderRadius: RADII.full,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    ...Platform.select({
-      web: { backdropFilter: 'blur(12px)' },
-      default: {},
-    }),
-  },
-  heroTopTagText: {
-    fontFamily: FONTS.bold,
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1.2,
-    color: '#E6D5AF',
-  },
-  heroFloatingPanel: {
-    padding: 20,
-    borderRadius: RADII['2xl'],
-    ...Platform.select({
-      web: {
-        boxShadow: '0 12px 32px -4px rgba(23, 24, 23, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
-      },
-      default: {},
-    }),
-  },
-  heroPanelHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-  },
-  heroPanelBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  heroPanelDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#B99A5E',
-  },
-  heroPanelBadgeText: {
-    fontFamily: FONTS.bold,
-    fontSize: 10,
-    letterSpacing: 1.2,
-    color: '#B99A5E',
-  },
-  heroPanelDates: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 12,
-    color: '#77766F',
-  },
-  heroPanelTitle: {
-    fontFamily: FONTS.extraBold,
-    fontSize: 22,
-    fontWeight: '800',
-    letterSpacing: -0.4,
-    color: '#171817',
-    marginBottom: 6,
-  },
-  heroPanelTravelers: {
-    fontFamily: FONTS.regular,
-    fontSize: 13,
-    color: '#45453F',
-    marginBottom: 16,
-  },
-  heroPanelActionsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  heroPrimaryBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#171817',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: RADII.lg,
-    ...Platform.select({
-      web: {
-        boxShadow: '0 4px 12px rgba(23, 24, 23, 0.18)',
-      },
-      default: {},
-    }),
-  },
-  heroPrimaryBtnText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 13,
-    color: '#FBFAF7',
-  },
-  heroSecondaryBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: RADII.lg,
-    borderWidth: 1,
-    borderColor: 'rgba(215, 210, 200, 0.75)',
-    backgroundColor: 'rgba(255, 255, 255, 0.70)',
-  },
-  heroSecondaryBtnText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 13,
-    color: '#171817',
-  },
-
-  // 4. Floating Luxury Action Rail
-  railHeaderRow: {
-    marginBottom: 14,
-    paddingHorizontal: 4,
-  },
-  sectionEyebrow: {
-    fontFamily: FONTS.bold,
-    fontSize: 11,
-    letterSpacing: 1.8,
-    color: '#77766F',
-  },
-  actionRailScroll: {
-    paddingRight: 16,
-    gap: 14,
-    paddingBottom: 4,
-    marginBottom: 32,
-  },
-  railCardWrapper: {
-    width: 154,
-  },
-  railCard: {
-    padding: 16,
-    borderRadius: RADII['2xl'],
-    minHeight: 116,
-    justifyContent: 'space-between',
-  },
-  railCardTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  railIconWrap: {
-    width: 34,
-    height: 34,
-    borderRadius: RADII.md,
-    backgroundColor: 'rgba(255, 255, 255, 0.90)',
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  railCardTitle: {
-    fontFamily: FONTS.bold,
-    fontSize: 14,
-    fontWeight: '700',
-    letterSpacing: -0.2,
-    color: '#171817',
-    marginBottom: 2,
-  },
-  railCardSub: {
-    fontFamily: FONTS.regular,
-    fontSize: 11,
-    color: '#77766F',
-  },
-
-  // 5. Integrated Journey Status Card
-  journeyStatusWrapper: {
-    marginBottom: 36,
-  },
-  journeyStatusCard: {
-    padding: 20,
-    borderRadius: RADII['2xl'],
-  },
-  journeyStatusHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 16,
-  },
-  journeyStatusHeaderLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  journeyStatusEyebrow: {
-    fontFamily: FONTS.bold,
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 1.4,
-    color: '#77766F',
-  },
-  journeyStatusBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: 'rgba(255, 255, 255, 0.85)',
-    borderWidth: 1,
-    borderColor: 'rgba(215, 210, 200, 0.65)',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: RADII.full,
-  },
-  journeyStatusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  journeyStatusBadgeText: {
-    fontFamily: FONTS.bold,
-    fontSize: 9,
-    color: '#171817',
-  },
-  journeyStatusMetricsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  journeyMetricItem: {
-    alignItems: 'center',
-    flex: 1,
-  },
-  journeyMetricNumber: {
-    fontFamily: FONTS.extraBold,
-    fontSize: 20,
-    fontWeight: '800',
-    color: '#171817',
-  },
-  journeyMetricLabel: {
     fontFamily: FONTS.medium,
-    fontSize: 11,
-    color: '#77766F',
-    marginTop: 2,
+    fontSize: 13.5,
+    color: '#0F172A',
+    padding: 0,
+    height: '100%',
   },
-  journeyMetricDivider: {
-    width: 1,
-    height: 24,
-    backgroundColor: 'rgba(215, 210, 200, 0.70)',
+  searchFilterBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    backgroundColor: 'rgba(10, 132, 255, 0.08)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 6,
   },
 
-  // 6. Section Headers & Links
-  sectionHeaderRow: {
+  // 4. Quick Actions Grid (Add Friends, Cafés, Hangouts, Trips)
+  quickActionsGrid: {
     flexDirection: 'row',
-    alignItems: 'flex-end',
+    alignItems: 'center',
     justifyContent: 'space-between',
+    paddingHorizontal: 18,
     marginBottom: 18,
-    paddingHorizontal: 4,
   },
-  sectionTitle: {
-    fontFamily: FONTS.bold,
-    fontSize: 22,
-    fontWeight: '700',
-    letterSpacing: -0.4,
-    color: '#171817',
-  },
-  sectionSubtitle: {
-    fontFamily: FONTS.regular,
-    fontSize: 13,
-    lineHeight: 18,
-    color: '#77766F',
-    marginTop: 4,
-  },
-  sectionLinkBtn: {
-    flexDirection: 'row',
+  quickActionItem: {
     alignItems: 'center',
-    gap: 4,
-    paddingVertical: 4,
-  },
-  sectionLinkText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 12,
-    color: '#171817',
-  },
-
-  // Filter Chips Horizontal Scroll
-  preferenceChipsScroll: {
-    paddingRight: 16,
-    gap: 10,
-    paddingVertical: 4,
-    marginBottom: 30,
-  },
-  famousChipsScroll: {
-    paddingRight: 16,
-    gap: 10,
-    paddingVertical: 4,
-    marginTop: 4,
-    marginBottom: 22,
-  },
-
-  // Editorial Destination & Cities Cards
-  destinationsScroll: {
-    paddingRight: 16,
-    gap: 16,
-    paddingBottom: 10,
-    marginBottom: 40,
-  },
-  editorialCityCard: {
-    width: 232,
-    height: 295,
-    borderRadius: RADII['2xl'],
-    overflow: 'hidden',
-    position: 'relative',
-    justifyContent: 'space-between',
-    padding: 16,
-    backgroundColor: '#FBFAF7',
-    borderWidth: 1,
-    borderColor: 'rgba(215, 210, 200, 0.65)',
-  },
-  editorialCityImage: {
-    ...StyleSheet.absoluteFillObject,
-    width: '100%',
-    height: '100%',
-  },
-  editorialTypePill: {
-    alignSelf: 'flex-start',
-    backgroundColor: 'rgba(23, 24, 23, 0.60)',
-    borderRadius: RADII.full,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.20)',
-    ...Platform.select({
-      web: { backdropFilter: 'blur(8px)' },
-      default: {},
-    }),
-  },
-  editorialTypeText: {
-    fontFamily: FONTS.bold,
-    fontSize: 9,
-    letterSpacing: 0.8,
-    color: '#FBFAF7',
-  },
-  editorialBottomContent: {
-    width: '100%',
-  },
-  editorialCityName: {
-    fontFamily: FONTS.bold,
-    fontSize: 19,
-    fontWeight: '700',
-    color: '#FBFAF7',
-    letterSpacing: -0.3,
-  },
-  editorialCityState: {
-    fontFamily: FONTS.medium,
-    fontSize: 12,
-    color: '#E6D5AF',
-    marginBottom: 6,
-  },
-  editorialCityDesc: {
-    fontFamily: FONTS.regular,
-    fontSize: 12,
-    lineHeight: 17,
-    color: 'rgba(255, 255, 255, 0.88)',
-    marginBottom: 10,
-  },
-  editorialActionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  editorialActionText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 11,
-    color: '#E6D5AF',
-  },
-
-  // Famous Places Cards
-  editorialFamousCard: {
-    width: 252,
-    height: 305,
-    borderRadius: RADII['2xl'],
-    overflow: 'hidden',
-    position: 'relative',
-    justifyContent: 'space-between',
-    padding: 16,
-    backgroundColor: '#FBFAF7',
-    borderWidth: 1,
-    borderColor: 'rgba(215, 210, 200, 0.65)',
-  },
-  editorialFamousImage: {
-    ...StyleSheet.absoluteFillObject,
-    width: '100%',
-    height: '100%',
-  },
-  famousBadgePill: {
-    alignSelf: 'flex-start',
-    backgroundColor: 'rgba(23, 24, 23, 0.60)',
-    borderRadius: RADII.full,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderWidth: 1,
-    borderColor: 'rgba(230, 213, 175, 0.35)',
-    ...Platform.select({
-      web: { backdropFilter: 'blur(8px)' },
-      default: {},
-    }),
-  },
-  famousBadgeText: {
-    fontFamily: FONTS.bold,
-    fontSize: 10,
-    letterSpacing: 0.9,
-    color: '#E6D5AF',
-  },
-  famousLocationRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    marginBottom: 6,
-  },
-  famousLocationText: {
-    fontFamily: FONTS.medium,
-    fontSize: 12,
-    color: '#E6D5AF',
-  },
-
-  // Community Travelers Section
-  communityCardWrapper: {
-    marginBottom: 14,
-  },
-  communityGlassCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 16,
-    borderRadius: RADII.xl,
-  },
-  communityCardInfo: {
     flex: 1,
-    marginLeft: 12,
+    paddingHorizontal: 2,
   },
-  communityNameRow: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    gap: 6,
-    flexWrap: 'wrap',
-  },
-  communityTravelerName: {
-    fontFamily: FONTS.bold,
-    fontSize: 14,
-    color: '#171817',
-  },
-  communityHeadingTo: {
-    fontFamily: FONTS.medium,
-    fontSize: 12,
-    color: '#B99A5E',
-  },
-  communityDates: {
-    fontFamily: FONTS.regular,
-    fontSize: 11,
-    color: '#77766F',
-    marginTop: 2,
-  },
-  communityConnectBtn: {
-    backgroundColor: '#171817',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: RADII.lg,
-  },
-  communityConnectText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 11,
-    color: '#FBFAF7',
-  },
-
-  // Upcoming Trips Section
-  upcomingCardWrapper: {
-    marginBottom: 14,
-  },
-  upcomingGlassCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 14,
-    borderRadius: RADII.xl,
-  },
-  upcomingThumb: {
-    width: 60,
-    height: 60,
-    borderRadius: RADII.lg,
-  },
-  upcomingInfo: {
-    flex: 1,
-    marginLeft: 12,
-  },
-  upcomingDestination: {
-    fontFamily: FONTS.bold,
-    fontSize: 15,
-    color: '#171817',
-  },
-  upcomingDatesText: {
-    fontFamily: FONTS.regular,
-    fontSize: 12,
-    color: '#77766F',
-    marginTop: 2,
-  },
-  upcomingStyleTag: {
-    alignSelf: 'flex-start',
-    backgroundColor: 'rgba(230, 213, 175, 0.25)',
-    borderWidth: 1,
-    borderColor: 'rgba(185, 154, 94, 0.35)',
-    borderRadius: RADII.full,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    marginTop: 4,
-  },
-  upcomingStyleTagText: {
-    fontFamily: FONTS.bold,
-    fontSize: 9,
-    color: '#B99A5E',
-  },
-  upcomingActiveBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#DCE5DF',
-    borderWidth: 1,
-    borderColor: '#33463C',
-    borderRadius: RADII.full,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-  },
-  activeBeaconDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 2.5,
-    backgroundColor: '#33463C',
-  },
-  activeBeaconText: {
-    fontFamily: FONTS.bold,
-    fontSize: 9,
-    color: '#33463C',
-  },
-
-  // Empty Trips Card
-  emptyTripsCard: {
-    alignItems: 'center',
-    padding: 30,
-    borderRadius: RADII['2xl'],
-    textAlign: 'center',
-    marginBottom: 40,
-  },
-  emptyTripsIconWrap: {
+  quickActionIconBox: {
     width: 48,
     height: 48,
-    borderRadius: 24,
-    backgroundColor: 'rgba(230, 213, 175, 0.30)',
-    borderWidth: 1,
-    borderColor: 'rgba(185, 154, 94, 0.40)',
+    borderRadius: 14,
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 12,
-  },
-  emptyTripsTitle: {
-    fontFamily: FONTS.bold,
-    fontSize: 16,
-    color: '#171817',
-    marginBottom: 4,
-  },
-  emptyTripsSubtitle: {
-    fontFamily: FONTS.regular,
-    fontSize: 13,
-    lineHeight: 18,
-    color: '#77766F',
-    textAlign: 'center',
-    marginBottom: 16,
-    maxWidth: 280,
-  },
-  emptyPlanBtn: {
-    backgroundColor: '#171817',
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    borderRadius: RADII.xl,
+    borderWidth: 1,
+    borderColor: 'rgba(10, 132, 255, 0.08)',
+    marginBottom: 6,
     ...Platform.select({
       web: {
-        boxShadow: '0 4px 14px rgba(23, 24, 23, 0.18)',
+        boxShadow: '0 2px 8px rgba(10, 132, 255, 0.05)',
       },
-      default: {},
+      ios: {
+        shadowColor: '#0A84FF',
+        shadowOffset: { width: 0, height: 1.5 },
+        shadowOpacity: 0.06,
+        shadowRadius: 4,
+      },
+      android: { elevation: 1.5 },
     }),
   },
-  emptyPlanBtnText: {
+  quickActionLabel: {
     fontFamily: FONTS.semiBold,
-    fontSize: 13,
-    color: '#FBFAF7',
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#334155',
+    letterSpacing: -0.1,
+    textAlign: 'center',
   },
 
-  // Popular Places Horizontal Scroll
-  popularPlacesScroll: {
-    paddingRight: 16,
-    gap: 16,
-    paddingBottom: 16,
-    marginBottom: 44,
-  },
-  placeRatingBadge: {
-    alignSelf: 'flex-start',
+  // 5. Spontaneous Hangout Banner
+  spontaneousBannerWrapper: {
+    marginHorizontal: 20,
+    marginBottom: 20,
+    borderRadius: 14,
+    backgroundColor: '#0A84FF',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
-    backgroundColor: 'rgba(23, 24, 23, 0.65)',
-    borderRadius: RADII.full,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderWidth: 1,
-    borderColor: 'rgba(185, 154, 94, 0.35)',
+    justifyContent: 'space-between',
+    paddingVertical: 11,
+    paddingHorizontal: 14,
     ...Platform.select({
-      web: { backdropFilter: 'blur(8px)' },
-      default: {},
+      web: { boxShadow: '0 2px 10px rgba(10, 132, 255, 0.16)' },
+      ios: { shadowColor: '#0A84FF', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.15, shadowRadius: 6 },
+      android: { elevation: 2 },
     }),
   },
-  placeRatingText: {
+  spontaneousBannerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    marginRight: 10,
+  },
+  spontaneousIconBubble: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
+  },
+  spontaneousTextBox: {
+    flex: 1,
+  },
+  spontaneousTitle: {
     fontFamily: FONTS.bold,
-    fontSize: 10,
-    color: '#FBFAF7',
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#FFFFFF',
+    marginBottom: 1,
+  },
+  spontaneousSub: {
+    fontFamily: FONTS.regular,
+    fontSize: 11,
+    color: 'rgba(255, 255, 255, 0.90)',
+  },
+  spontaneousCreateBtn: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: RADII.full,
+    paddingVertical: 6,
+    paddingHorizontal: 13,
+  },
+  spontaneousCreateText: {
+    fontFamily: FONTS.bold,
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#0A84FF',
   },
 
+  // 6. Section Headers
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    marginBottom: 10,
+  },
+  sectionHeadingTitle: {
+    fontFamily: FONTS.bold,
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#0F172A',
+    letterSpacing: -0.2,
+  },
+  sectionSeeAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 4,
+    paddingHorizontal: 2,
+  },
+  sectionSeeAllText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 12.5,
+    color: '#0A84FF',
+  },
+
+  // Featured Cafés Carousel
+  carouselLoadingWrap: {
+    paddingVertical: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  carouselEmptyWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginHorizontal: 20,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    backgroundColor: 'rgba(10, 132, 255, 0.05)',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(10, 132, 255, 0.10)',
+    gap: 8,
+  },
+  carouselEmptyText: {
+    fontFamily: FONTS.medium,
+    fontSize: 12.5,
+    color: '#475569',
+  },
+  cafesCarouselScroll: {
+    paddingLeft: 20,
+    paddingRight: 20,
+    gap: 14,
+  },
+  cafeCard: {
+    width: 250,
+    height: 165,
+    borderRadius: 20,
+    overflow: 'hidden',
+    position: 'relative',
+    justifyContent: 'flex-end',
+    ...Platform.select({
+      web: { boxShadow: '0 6px 20px rgba(0, 0, 0, 0.12)' },
+      ios: { shadowColor: '#000000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.16, shadowRadius: 8 },
+      android: { elevation: 4 },
+    }),
+  },
+  cafeCardImage: {
+    ...StyleSheet.absoluteFillObject,
+    width: '100%',
+    height: '100%',
+  },
+  cafeHeartBtn: {
+    position: 'absolute',
+    top: 12,
+    right: 12,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: 'rgba(0, 0, 0, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 2,
+  },
+  cafeCardBottom: {
+    padding: 14,
+    zIndex: 2,
+  },
+  cafeNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 3,
+  },
+  cafeNameText: {
+    fontFamily: FONTS.bold,
+    fontSize: 15.5,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  cafeDetailsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  cafeLocationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    marginRight: 8,
+  },
+  cafeLocationText: {
+    fontFamily: FONTS.regular,
+    fontSize: 12,
+    color: '#D1E4FA',
+    marginLeft: 4,
+  },
+  cafeRatingPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    paddingVertical: 4,
+    paddingHorizontal: 9,
+    borderRadius: RADII.full,
+  },
+  cafeRatingText: {
+    fontFamily: FONTS.bold,
+    fontSize: 11,
+    color: '#FFFFFF',
+    marginLeft: 3,
+  },
+  carouselPaginationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 14,
+    gap: 6,
+  },
+  carouselDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: 'rgba(10, 132, 255, 0.25)',
+  },
+  carouselDotActive: {
+    width: 20,
+    backgroundColor: '#0A84FF',
+  },
+
+  // 7. Happening Near You List
+  hangoutsLoadingWrap: {
+    paddingVertical: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hangoutsEmptyWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginHorizontal: 20,
+    marginBottom: 20,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+    backgroundColor: 'rgba(10, 132, 255, 0.05)',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(10, 132, 255, 0.10)',
+  },
+  hangoutsEmptyLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    marginRight: 10,
+    gap: 8,
+  },
+  hangoutsEmptyText: {
+    fontFamily: FONTS.medium,
+    fontSize: 12.5,
+    color: '#475569',
+  },
+  hangoutsEmptyHostBtn: {
+    backgroundColor: '#0A84FF',
+    paddingVertical: 5,
+    paddingHorizontal: 11,
+    borderRadius: RADII.full,
+  },
+  hangoutsEmptyHostText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#FFFFFF',
+  },
+  hangoutsVerticalList: {
+    paddingHorizontal: 20,
+    gap: 12,
+    marginBottom: 24,
+  },
+  hangoutCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(10, 132, 255, 0.08)',
+    ...Platform.select({
+      web: { boxShadow: '0 2px 10px rgba(10, 132, 255, 0.05)' },
+      ios: { shadowColor: '#0A84FF', shadowOffset: { width: 0, height: 1.5 }, shadowOpacity: 0.06, shadowRadius: 6 },
+      android: { elevation: 2 },
+    }),
+  },
+  hangoutCardThumb: {
+    width: 66,
+    height: 66,
+    borderRadius: 12,
+  },
+  hangoutCardContent: {
+    flex: 1,
+    marginLeft: 12,
+    marginRight: 10,
+  },
+  hangoutCardTitle: {
+    fontFamily: FONTS.bold,
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginBottom: 5,
+  },
+  hangoutMetaRow: {
+    gap: 4,
+  },
+  hangoutMetaItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  hangoutMetaText: {
+    fontFamily: FONTS.medium,
+    fontSize: 11.5,
+    color: '#64748B',
+    marginLeft: 4,
+  },
+  hangoutJoinBtn: {
+    backgroundColor: '#0A84FF',
+    borderRadius: RADII.full,
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+    ...Platform.select({
+      web: { boxShadow: '0 2px 6px rgba(10, 132, 255, 0.2)' },
+      ios: { shadowColor: '#0A84FF', shadowOffset: { width: 0, height: 1.5 }, shadowOpacity: 0.2, shadowRadius: 3 },
+      android: { elevation: 2 },
+    }),
+  },
+  hangoutJoinedBtn: {
+    backgroundColor: 'rgba(10, 132, 255, 0.10)',
+    borderWidth: 1,
+    borderColor: '#0A84FF',
+  },
+  hangoutJoinBtnText: {
+    fontFamily: FONTS.bold,
+    fontSize: 12,
+    color: '#FFFFFF',
+  },
+  hangoutJoinedBtnText: {
+    color: '#0A84FF',
+  },
+  hangoutJoinedBtnText: {
+    color: '#0A84FF',
+  },
   // Modal Styles
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(23, 24, 23, 0.50)',
+    backgroundColor: 'rgba(23, 24, 23, 0.45)',
     alignItems: 'center',
     justifyContent: 'center',
     padding: 16,
@@ -2668,156 +2672,92 @@ const styles = StyleSheet.create({
   },
   modalContent: {
     width: '100%',
-    maxWidth: 480,
+    maxWidth: 440,
     backgroundColor: '#FBFAF7',
-    borderRadius: RADII['3xl'],
+    borderRadius: RADII['2xl'],
     borderWidth: 1,
-    borderColor: 'rgba(215, 210, 200, 0.75)',
-    padding: 20,
-    maxHeight: '90%',
+    borderColor: 'rgba(215, 210, 200, 0.85)',
+    paddingTop: 18,
+    paddingHorizontal: 18,
+    paddingBottom: 16,
+    maxHeight: '85%',
     ...Platform.select({
       web: {
-        boxShadow: '0 20px 48px -8px rgba(23, 24, 23, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
+        boxShadow: '0 24px 48px -12px rgba(23, 24, 23, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
       },
       default: {},
     }),
   },
   modalHeaderRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
-    marginBottom: 16,
+    marginBottom: 14,
   },
   modalHeaderLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
     flex: 1,
-  },
-  modalHeaderIconBadge: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: 'rgba(230, 213, 175, 0.35)',
-    borderWidth: 1,
-    borderColor: 'rgba(185, 154, 94, 0.40)',
-    alignItems: 'center',
-    justifyContent: 'center',
+    paddingRight: 12,
   },
   modalTitle: {
     fontFamily: FONTS.bold,
-    fontSize: 16,
+    fontSize: 17,
+    letterSpacing: -0.2,
     color: '#171817',
   },
   modalSubtitle: {
     fontFamily: FONTS.regular,
-    fontSize: 11,
+    fontSize: 12,
     color: '#77766F',
+    marginTop: 2,
   },
   modalCloseBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     backgroundColor: '#F1EEE6',
     borderWidth: 1,
     borderColor: '#D7D2C8',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  modalActiveHeroCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#F1EEE6',
-    borderRadius: RADII.xl,
-    borderWidth: 1,
-    borderColor: '#D7D2C8',
-    padding: 12,
-    marginBottom: 12,
-  },
-  modalActiveHeroLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    flex: 1,
-  },
-  modalActiveHeroIconWrap: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: 'rgba(230, 213, 175, 0.35)',
-    borderWidth: 1,
-    borderColor: 'rgba(185, 154, 94, 0.40)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  modalActiveHeroLabel: {
-    fontFamily: FONTS.bold,
-    fontSize: 9,
-    letterSpacing: 1.2,
-    color: '#77766F',
-  },
-  modalActiveHeroCity: {
-    fontFamily: FONTS.bold,
-    fontSize: 15,
-    color: '#171817',
-  },
-  modalActiveStateTag: {
-    backgroundColor: '#FBFAF7',
-    borderWidth: 1,
-    borderColor: '#D7D2C8',
-    borderRadius: RADII.full,
-    paddingHorizontal: 7,
-    paddingVertical: 1,
-  },
-  modalActiveStateTagText: {
-    fontFamily: FONTS.medium,
-    fontSize: 10,
-    color: '#171817',
-  },
-  modalActiveHeroDistrict: {
-    fontFamily: FONTS.regular,
-    fontSize: 11,
-    color: '#77766F',
-    marginTop: 1,
-  },
-  modalActiveBeaconBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#DCE5DF',
-    borderWidth: 1,
-    borderColor: '#33463C',
-    borderRadius: RADII.full,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-  },
-  modalActiveBeaconDot: {
-    width: 5,
-    height: 5,
-    borderRadius: 2.5,
-    backgroundColor: '#33463C',
-  },
-  modalActiveBeaconText: {
-    fontFamily: FONTS.bold,
-    fontSize: 9,
-    color: '#33463C',
   },
   modalAutoDetectBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
     backgroundColor: '#F1EEE6',
     borderWidth: 1,
     borderColor: '#D7D2C8',
-    borderRadius: RADII.lg,
-    paddingVertical: 9,
+    borderRadius: RADII.xl,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
     marginBottom: 12,
   },
-  modalAutoDetectBtnText: {
+  modalAutoDetectBtnLoading: {
+    opacity: 0.8,
+  },
+  modalAutoDetectIconBox: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#EBE7DE',
+    borderWidth: 1,
+    borderColor: '#D7D2C8',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
+  },
+  modalAutoDetectTextBox: {
+    flex: 1,
+  },
+  modalAutoDetectTitle: {
     fontFamily: FONTS.semiBold,
-    fontSize: 12,
+    fontSize: 13,
     color: '#171817',
+  },
+  modalAutoDetectSub: {
+    fontFamily: FONTS.regular,
+    fontSize: 11,
+    color: '#77766F',
+    marginTop: 1,
   },
   modalSearchWrap: {
     flexDirection: 'row',
@@ -2827,13 +2767,13 @@ const styles = StyleSheet.create({
     borderColor: '#D7D2C8',
     borderRadius: RADII.lg,
     paddingHorizontal: 12,
-    height: 42,
-    marginBottom: 10,
+    height: 40,
+    marginBottom: 14,
   },
   modalSearchInput: {
     flex: 1,
     fontFamily: FONTS.regular,
-    fontSize: 12,
+    fontSize: 13,
     color: '#171817',
     height: '100%',
     marginLeft: 8,
@@ -2842,83 +2782,152 @@ const styles = StyleSheet.create({
       default: {},
     }),
   },
-  modalRegionFilterScroll: {
-    marginBottom: 12,
-    maxHeight: 34,
-  },
-  modalRegionPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: RADII.full,
-    borderWidth: 1,
-  },
-  modalRegionPillActive: {
-    backgroundColor: '#171817',
-    borderColor: '#171817',
-  },
-  modalRegionPillInactive: {
-    backgroundColor: '#F1EEE6',
-    borderColor: '#D7D2C8',
-  },
-  modalRegionPillText: {
-    fontFamily: FONTS.medium,
-    fontSize: 11,
-  },
-  modalSubHeaderRow: {
+  modalSectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 8,
   },
-  modalSectionHeading: {
+  modalSectionTitle: {
     fontFamily: FONTS.bold,
     fontSize: 11,
     color: '#45453F',
     textTransform: 'uppercase',
     letterSpacing: 0.8,
   },
-  modalSectionCount: {
-    fontFamily: FONTS.regular,
-    fontSize: 10,
-    color: '#77766F',
+  modalSectionSubTitle: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 11,
+    color: '#B99A5E',
   },
+  modalErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FBF0F0',
+    borderWidth: 1,
+    borderColor: '#E8C5C5',
+    borderRadius: RADII.md,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    marginBottom: 10,
+    gap: 8,
+  },
+  modalErrorBannerText: {
+    flex: 1,
+    fontFamily: FONTS.medium,
+    fontSize: 11,
+    color: '#9C4444',
+  },
+  modalStatesScroll: {
+    marginBottom: 14,
+    maxHeight: 38,
+  },
+  modalStatesScrollContent: {
+    paddingRight: 6,
+    gap: 8,
+    alignItems: 'center',
+  },
+  modalStateChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: RADII.full,
+    borderWidth: 1,
+    borderColor: '#D7D2C8',
+    backgroundColor: '#F1EEE6',
+  },
+  modalStateChipActive: {
+    backgroundColor: '#171817',
+    borderColor: '#171817',
+  },
+  modalStateDotActive: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+    backgroundColor: '#B99A5E',
+    marginRight: 6,
+  },
+  modalStateChipText: {
+    fontFamily: FONTS.medium,
+    fontSize: 12,
+    color: '#45453F',
+  },
+  modalStateChipTextActive: {
+    fontFamily: FONTS.bold,
+    color: '#FBFAF7',
+  },
+  // Legacy quick hub styles preserved for backwards compatibility
   modalQuickHubsScroll: {
-    marginBottom: 12,
+    marginBottom: 14,
     maxHeight: 34,
   },
   modalQuickHubChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: RADII.full,
     borderWidth: 1,
     borderColor: '#D7D2C8',
     backgroundColor: '#F1EEE6',
   },
   modalQuickHubChipActive: {
-    backgroundColor: 'rgba(230, 213, 175, 0.35)',
-    borderColor: '#B99A5E',
+    backgroundColor: '#171817',
+    borderColor: '#171817',
+  },
+  modalHubDotActive: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+    backgroundColor: '#B99A5E',
+    marginRight: 6,
   },
   modalQuickHubChipText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 11,
+    fontFamily: FONTS.medium,
+    fontSize: 12,
+    color: '#45453F',
+  },
+  modalQuickHubChipTextActive: {
+    fontFamily: FONTS.bold,
+    color: '#FBFAF7',
   },
   modalResultsList: {
-    maxHeight: 220,
+    maxHeight: 230,
+  },
+  modalEmptyWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 28,
+  },
+  modalEmptyText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 13,
+    color: '#45453F',
+    marginTop: 6,
+  },
+  modalEmptySub: {
+    fontFamily: FONTS.regular,
+    fontSize: 11,
+    color: '#77766F',
+    marginTop: 2,
+    textAlign: 'center',
+    paddingHorizontal: 16,
   },
   modalCityItem: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 8,
+    paddingVertical: 9,
     paddingHorizontal: 10,
     borderRadius: RADII.lg,
     borderWidth: 1,
-    borderColor: '#D7D2C8',
-    backgroundColor: '#FBFAF7',
+    borderColor: '#E8E4DA',
+    backgroundColor: '#FAF8F4',
     marginBottom: 6,
   },
   modalCityItemActive: {
-    backgroundColor: 'rgba(230, 213, 175, 0.25)',
+    backgroundColor: 'rgba(230, 213, 175, 0.28)',
     borderColor: '#B99A5E',
   },
   modalCityItemLeft: {
@@ -2927,36 +2936,38 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   modalCityPin: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     backgroundColor: '#F1EEE6',
     borderWidth: 1,
     borderColor: '#D7D2C8',
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 8,
+    marginRight: 10,
   },
   modalCityPinActive: {
-    backgroundColor: 'rgba(230, 213, 175, 0.35)',
+    backgroundColor: '#B99A5E',
     borderColor: '#B99A5E',
   },
   modalCityName: {
     fontFamily: FONTS.bold,
     fontSize: 13,
+    color: '#171817',
+  },
+  modalCityNameActive: {
+    color: '#171817',
   },
   modalPresentTag: {
     paddingHorizontal: 6,
     paddingVertical: 1,
     borderRadius: RADII.full,
-    backgroundColor: 'rgba(185, 154, 94, 0.20)',
-    borderWidth: 1,
-    borderColor: '#B99A5E',
+    backgroundColor: '#33463C',
   },
   modalPresentTagText: {
     fontFamily: FONTS.bold,
     fontSize: 9,
-    color: '#B99A5E',
+    color: '#FBFAF7',
   },
   modalCityState: {
     fontFamily: FONTS.regular,
@@ -2964,25 +2975,9 @@ const styles = StyleSheet.create({
     color: '#77766F',
     marginTop: 1,
   },
-  modalActiveInlineTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: RADII.full,
-    backgroundColor: '#DCE5DF',
-    borderWidth: 1,
-    borderColor: '#33463C',
-  },
-  modalActiveInlineTagText: {
-    fontFamily: FONTS.bold,
-    fontSize: 10,
-    color: '#33463C',
-  },
   modalCityBadge: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
     borderRadius: RADII.full,
     borderWidth: 1,
     borderColor: '#D7D2C8',
@@ -2991,6 +2986,6 @@ const styles = StyleSheet.create({
   modalCityBadgeText: {
     fontFamily: FONTS.medium,
     fontSize: 10,
-    color: '#77766F',
+    color: '#57564F',
   },
 });

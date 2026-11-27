@@ -21,6 +21,9 @@ import { formatINR, findBudgetAlternatives } from '../lib/budget';
 import { isPlaceSaved, toggleSavePlace } from '../lib/places';
 import { fetchPlaceTravelMoments } from '../lib/posts';
 import GlassCard from './ui/GlassCard';
+import LiveWeatherBadge from './LiveWeatherBadge';
+import CultureLoreCard from './CultureLoreCard';
+import TravelAdventureQuestModal from './TravelAdventureQuestModal';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 
@@ -38,6 +41,7 @@ export default function PlaceDetailModal({
   const [saved, setSaved] = useState(false);
   const [activeImageIndex, setActiveImageIndex] = useState(0);
   const [travelMoments, setTravelMoments] = useState([]);
+  const [questModalVisible, setQuestModalVisible] = useState(false);
 
   useEffect(() => {
     if (place?.id) {
@@ -180,6 +184,23 @@ export default function PlaceDetailModal({
               </View>
             </GlassCard>
 
+            {/* Live Weather & Solo Traveler Intel (Open-Meteo Free API) */}
+            <LiveWeatherBadge
+              placeName={place.destination || place.name}
+              stateName={place.state}
+              latitude={place.latitude}
+              longitude={place.longitude}
+            />
+
+            {/* Local Lore & Cultural Heritage (Wikimedia / Wikipedia Open API) */}
+            <CultureLoreCard
+              placeName={place.destination || place.name}
+              stateName={place.state}
+              latitude={place.latitude}
+              longitude={place.longitude}
+              onPlanHangoutNearSite={onPlanHangoutHere}
+            />
+
             {/* Description */}
             <View style={styles.sectionBlock}>
               <Text style={[styles.sectionHeading, { color: colors.textPrimary }]}>About the Experience</Text>
@@ -303,6 +324,17 @@ export default function PlaceDetailModal({
 
         {/* Floating Bottom Action CTA */}
         <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 16) + 8, borderTopColor: colors.border }]}>
+          {/* Solo Quests & Icebreakers Button */}
+          <TouchableOpacity
+            style={[styles.hangoutBtn, { borderColor: '#EF4444', backgroundColor: 'rgba(239, 68, 68, 0.08)' }]}
+            onPress={() => setQuestModalVisible(true)}
+            activeOpacity={0.85}
+            accessibilityLabel="Solo Quests"
+          >
+            <Ionicons name="flame-outline" size={16} color="#EF4444" style={{ marginRight: 5 }} />
+            <Text style={[styles.hangoutBtnText, { color: '#EF4444' }]}>Quests</Text>
+          </TouchableOpacity>
+
           {onPlanHangoutHere ? (
             <TouchableOpacity
               style={[styles.hangoutBtn, { borderColor: colors.border }]}
@@ -336,6 +368,13 @@ export default function PlaceDetailModal({
             </LinearGradient>
           </TouchableOpacity>
         </View>
+
+        {/* Solo Adventure Quests Modal */}
+        <TravelAdventureQuestModal
+          visible={questModalVisible}
+          destinationName={place.destination || place.name}
+          onClose={() => setQuestModalVisible(false)}
+        />
       </View>
     </Modal>
   );

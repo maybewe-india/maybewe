@@ -80,10 +80,13 @@ export const BUCKET_CONFIG = {
 /**
  * Checks if a given URI is a local device path that must be uploaded
  * rather than an existing remote HTTP/HTTPS resource.
+ * Supports both string URIs and ImagePicker asset objects ({ uri, url }).
  */
 export function isLocalMediaUri(uri) {
-  if (!uri || typeof uri !== 'string') return false;
-  const trimmed = uri.trim();
+  if (!uri) return false;
+  const rawUri = typeof uri === 'object' && uri !== null ? (uri.uri || uri.url || '') : uri;
+  if (!rawUri || typeof rawUri !== 'string') return false;
+  const trimmed = rawUri.trim();
   if (
     trimmed.startsWith('file://') ||
     trimmed.startsWith('content://') ||
@@ -103,28 +106,149 @@ export function isLocalMediaUri(uri) {
 }
 
 /**
- * Detect extension and canonical MIME type from URI, filename, or hint
+ * Sniffs actual image/media magic bytes to safely determine canonical MIME type
+ * and file extension, immune to incorrect or missing mobile picker metadata.
+ *
+ * @param {ArrayBuffer|Uint8Array|Buffer} data - Binary file buffer
+ * @returns {{ ext: string, mime: string } | null} Detected extension and MIME type or null
  */
-export function inferMimeAndExt(uri, contentTypeHint = null) {
+export function sniffImageMimeType(data) {
+  if (!data) return null;
+  let bytes = null;
+  if (data instanceof Uint8Array) {
+    bytes = data;
+  } else if (data instanceof ArrayBuffer) {
+    bytes = new Uint8Array(data);
+  } else if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView && ArrayBuffer.isView(data)) {
+    bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  } else {
+    return null;
+  }
+
+  if (bytes.length < 4) return null;
+
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) {
+    return { ext: 'jpg', mime: 'image/jpeg' };
+  }
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4E &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0D &&
+    bytes[5] === 0x0A &&
+    bytes[6] === 0x1A &&
+    bytes[7] === 0x0A
+  ) {
+    return { ext: 'png', mime: 'image/png' };
+  }
+
+  // GIF: 47 49 46 38 ('GIF87a' or 'GIF89a')
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38
+  ) {
+    return { ext: 'gif', mime: 'image/gif' };
+  }
+
+  // WEBP: RIFF....WEBP (0x52 0x49 0x46 0x46 .... 0x57 0x45 0x42 0x50)
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return { ext: 'webp', mime: 'image/webp' };
+  }
+
+  // MP4 / HEIC: bytes 4-7 are 'ftyp' (0x66 0x74 0x79 0x70)
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+    if (['heic', 'heix', 'heim', 'heis', 'mif1', 'msf1'].includes(brand)) {
+      return { ext: 'heic', mime: 'image/heic' };
+    }
+    return { ext: 'mp4', mime: 'video/mp4' };
+  }
+
+  return null;
+}
+
+/**
+ * Detect extension and canonical MIME type from URI, filename, or hint.
+ * Safely ignores false-flag hints like 'text/plain' or 'application/octet-stream'
+ * commonly returned by Android ContentProvider or React Native fetch.
+ */
+export function inferMimeAndExt(uri, contentTypeHint = null, fileName = null) {
   let ext = '';
   let mime = '';
 
-  // 1. Check content-type hint if provided
-  if (contentTypeHint && typeof contentTypeHint === 'string') {
-    const cleanHint = contentTypeHint.toLowerCase().trim();
-    if (cleanHint.includes('png')) { ext = 'png'; mime = 'image/png'; }
-    else if (cleanHint.includes('webp')) { ext = 'webp'; mime = 'image/webp'; }
-    else if (cleanHint.includes('gif')) { ext = 'gif'; mime = 'image/gif'; }
-    else if (cleanHint.includes('heic')) { ext = 'heic'; mime = 'image/heic'; }
-    else if (cleanHint.includes('mp4')) { ext = 'mp4'; mime = 'video/mp4'; }
-    else if (cleanHint.includes('pdf')) { ext = 'pdf'; mime = 'application/pdf'; }
-    else if (cleanHint.includes('jpeg') || cleanHint.includes('jpg')) { ext = 'jpg'; mime = 'image/jpeg'; }
-    if (ext && mime) return { ext, mime };
+  let rawUri = uri;
+  let rawHint = contentTypeHint;
+  let rawName = fileName;
+  if (typeof uri === 'object' && uri !== null) {
+    rawUri = uri.uri || uri.url || '';
+    if (!rawHint) rawHint = uri.mimeType || uri.contentType || uri.type;
+    if (!rawName) rawName = uri.fileName || uri.name;
   }
 
-  // 2. Check data URI prefix
-  if (uri && typeof uri === 'string') {
-    const cleanUri = uri.split('?')[0].split('#')[0].toLowerCase().trim();
+  // 1. Check content-type hint if provided (strictly ignoring generic text/plain or octet-stream false flags)
+  if (rawHint && typeof rawHint === 'string') {
+    const cleanHint = rawHint.toLowerCase().trim();
+    if (
+      cleanHint !== 'text/plain' &&
+      cleanHint !== 'application/octet-stream' &&
+      cleanHint !== '*/*' &&
+      cleanHint !== 'binary/octet-stream'
+    ) {
+      if (cleanHint.includes('png')) { ext = 'png'; mime = 'image/png'; }
+      else if (cleanHint.includes('webp')) { ext = 'webp'; mime = 'image/webp'; }
+      else if (cleanHint.includes('gif')) { ext = 'gif'; mime = 'image/gif'; }
+      else if (cleanHint.includes('heic')) { ext = 'heic'; mime = 'image/heic'; }
+      else if (cleanHint.includes('heif')) { ext = 'heic'; mime = 'image/heic'; }
+      else if (cleanHint.includes('mp4')) { ext = 'mp4'; mime = 'video/mp4'; }
+      else if (cleanHint.includes('pdf')) { ext = 'pdf'; mime = 'application/pdf'; }
+      else if (cleanHint.includes('jpeg') || cleanHint.includes('jpg')) { ext = 'jpg'; mime = 'image/jpeg'; }
+      if (ext && mime) return { ext, mime };
+    }
+  }
+
+  // 2. Check fileName if provided
+  if (rawName && typeof rawName === 'string') {
+    const cleanName = rawName.toLowerCase().trim();
+    const lastDot = cleanName.lastIndexOf('.');
+    if (lastDot !== -1 && lastDot < cleanName.length - 1) {
+      const nameExt = cleanName.substring(lastDot + 1);
+      if (nameExt === 'jpg' || nameExt === 'jpeg') { return { ext: 'jpg', mime: 'image/jpeg' }; }
+      if (nameExt === 'png') { return { ext: 'png', mime: 'image/png' }; }
+      if (nameExt === 'webp') { return { ext: 'webp', mime: 'image/webp' }; }
+      if (nameExt === 'gif') { return { ext: 'gif', mime: 'image/gif' }; }
+      if (nameExt === 'heic' || nameExt === 'heif') { return { ext: 'heic', mime: 'image/heic' }; }
+      if (nameExt === 'mp4') { return { ext: 'mp4', mime: 'video/mp4' }; }
+      if (nameExt === 'pdf') { return { ext: 'pdf', mime: 'application/pdf' }; }
+    }
+  }
+
+  // 3. Check data URI prefix
+  if (rawUri && typeof rawUri === 'string') {
+    const cleanUri = rawUri.split('?')[0].split('#')[0].toLowerCase().trim();
     if (cleanUri.startsWith('data:image/png')) { return { ext: 'png', mime: 'image/png' }; }
     if (cleanUri.startsWith('data:image/webp')) { return { ext: 'webp', mime: 'image/webp' }; }
     if (cleanUri.startsWith('data:image/gif')) { return { ext: 'gif', mime: 'image/gif' }; }
@@ -132,18 +256,17 @@ export function inferMimeAndExt(uri, contentTypeHint = null) {
     if (cleanUri.startsWith('data:image/jpeg') || cleanUri.startsWith('data:image/jpg')) { return { ext: 'jpg', mime: 'image/jpeg' }; }
     if (cleanUri.startsWith('data:application/pdf')) { return { ext: 'pdf', mime: 'application/pdf' }; }
 
-    // 3. Extract literal extension from URI or path
+    // 4. Extract literal extension from URI or path
     const lastDot = cleanUri.lastIndexOf('.');
     if (lastDot !== -1 && lastDot < cleanUri.length - 1) {
       const rawExt = cleanUri.substring(lastDot + 1);
-      // Ensure extension doesn't contain path slashes
       if (!rawExt.includes('/') && !rawExt.includes('\\')) {
         ext = rawExt;
       }
     }
   }
 
-  // 4. Map known extensions to canonical MIME types
+  // 5. Map known extensions to canonical MIME types
   if (ext === 'jpg' || ext === 'jpeg') {
     ext = 'jpg';
     mime = 'image/jpeg';
@@ -153,17 +276,18 @@ export function inferMimeAndExt(uri, contentTypeHint = null) {
     mime = 'image/webp';
   } else if (ext === 'gif') {
     mime = 'image/gif';
-  } else if (ext === 'heic') {
+  } else if (ext === 'heic' || ext === 'heif') {
+    ext = 'heic';
     mime = 'image/heic';
   } else if (ext === 'mp4') {
     mime = 'video/mp4';
   } else if (ext === 'pdf') {
     mime = 'application/pdf';
   } else if (ext) {
-    // Unrecognized extension: mark as octet-stream so preflight strictly blocks it
     mime = 'application/octet-stream';
   } else {
-    // No extension found: default to jpeg for camera captures without filename
+    // No extension found (e.g. Android content:// or camera capture without extension):
+    // Default to jpg / image/jpeg (the universal mobile camera capture format)
     ext = 'jpg';
     mime = 'image/jpeg';
   }
@@ -218,7 +342,14 @@ export function buildSafeStoragePath(userId, prefix = 'media', ext = 'jpg', chan
 /**
  * Pre-flight validation for upload requests
  */
-export function validateUploadPreflight({ bucket, userId, uri, fileSize = null, contentTypeHint = null }) {
+export function validateUploadPreflight({
+  bucket,
+  userId,
+  uri,
+  fileSize = null,
+  contentTypeHint = null,
+  fileName = null,
+}) {
   if (!bucket || !BUCKET_CONFIG[bucket]) {
     const validNames = Object.keys(BUCKET_CONFIG).join(', ');
     return {
@@ -243,7 +374,8 @@ export function validateUploadPreflight({ bucket, userId, uri, fileSize = null, 
     };
   }
 
-  if (!uri || typeof uri !== 'string' || !uri.trim()) {
+  const rawUri = typeof uri === 'object' && uri !== null ? (uri.uri || uri.url) : uri;
+  if (!rawUri || typeof rawUri !== 'string' || !rawUri.trim()) {
     return {
       valid: false,
       error: 'Upload rejected: A valid media URI must be provided.',
@@ -251,9 +383,10 @@ export function validateUploadPreflight({ bucket, userId, uri, fileSize = null, 
   }
 
   // Preflight file size check if known
-  if (fileSize != null && typeof fileSize === 'number') {
-    if (fileSize > cfg.maxSizeBytes) {
-      const mbSize = (fileSize / (1024 * 1024)).toFixed(1);
+  const actualSize = fileSize != null ? fileSize : (typeof uri === 'object' && uri?.fileSize != null ? uri.fileSize : null);
+  if (actualSize != null && typeof actualSize === 'number') {
+    if (actualSize > cfg.maxSizeBytes) {
+      const mbSize = (actualSize / (1024 * 1024)).toFixed(1);
       const mbLimit = (cfg.maxSizeBytes / (1024 * 1024)).toFixed(0);
       return {
         valid: false,
@@ -263,7 +396,10 @@ export function validateUploadPreflight({ bucket, userId, uri, fileSize = null, 
   }
 
   // Preflight MIME and extension check
-  const { ext, mime } = inferMimeAndExt(uri, contentTypeHint);
+  const actualHint = contentTypeHint || (typeof uri === 'object' ? (uri?.mimeType || uri?.contentType || uri?.type) : null);
+  const actualName = fileName || (typeof uri === 'object' ? (uri?.fileName || uri?.name) : null);
+  const { ext, mime } = inferMimeAndExt(rawUri, actualHint, actualName);
+
   if (!cfg.allowedExtensions.includes(ext) || !cfg.allowedMimeTypes.includes(mime)) {
     return {
       valid: false,
@@ -276,38 +412,101 @@ export function validateUploadPreflight({ bucket, userId, uri, fileSize = null, 
     cfg,
     ext,
     mime,
+    rawUri,
   };
 }
 
 /**
- * Converts a URI (file://, blob:, data:) into a binary Blob or ArrayBuffer
+ * Converts a URI (file://, content://, blob:, data:) into a raw binary ArrayBuffer.
+ * Works seamlessly across React Native (Android/iOS), Web browsers, and Node.js test runners.
  */
-async function readMediaUriToBlob(uri) {
-  // 1. Data URL (Base64)
-  if (typeof uri === 'string' && uri.startsWith('data:')) {
-    const parts = uri.split(',');
-    const match = parts[0].match(/:(.*?);/);
-    const mime = match ? match[1] : 'image/jpeg';
-    const binaryStr = atob(parts[1]);
-    const len = binaryStr.length;
-    const bytes = new Uint8Array(len);
-    for (let i = 0; i < len; i++) {
-      bytes[i] = binaryStr.charCodeAt(i);
-    }
-    if (typeof Blob !== 'undefined') {
-      return new Blob([bytes], { type: mime });
-    }
-    return bytes;
+export async function readMediaUriToBinary(uri) {
+  if (!uri) {
+    throw new Error('No media URI provided to readMediaUriToBinary.');
   }
 
-  // 2. Standard Fetch / Blob
+  const rawUri = typeof uri === 'object' && uri !== null ? (uri.uri || uri.url) : uri;
+  if (!rawUri || typeof rawUri !== 'string') {
+    throw new Error('Invalid media URI provided.');
+  }
+
+  // 1. In-memory Data URL (Base64)
+  if (rawUri.startsWith('data:')) {
+    const base64Index = rawUri.indexOf(';base64,');
+    if (base64Index !== -1) {
+      const base64Str = rawUri.substring(base64Index + 8);
+      if (typeof atob === 'function') {
+        const binaryStr = atob(base64Str);
+        const len = binaryStr.length;
+        const bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) {
+          bytes[i] = binaryStr.charCodeAt(i);
+        }
+        return bytes.buffer;
+      }
+      if (typeof Buffer !== 'undefined') {
+        const buf = Buffer.from(base64Str, 'base64');
+        return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      }
+    }
+  }
+
+  // 2. Node.js environment file:// reader (for automated test suite)
+  if (
+    rawUri.startsWith('file://') &&
+    typeof process !== 'undefined' &&
+    process.versions?.node &&
+    typeof window === 'undefined' &&
+    typeof navigator === 'undefined'
+  ) {
+    try {
+      const fs = await import('node:fs/promises');
+      const { fileURLToPath } = await import('node:url');
+      const filePath = fileURLToPath(rawUri);
+      const buffer = await fs.readFile(filePath);
+      return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
+    } catch {
+      // If node:fs fails (e.g. mock test path), fall through to fetch
+    }
+  }
+
+  // 3. React Native and Browser fetch / arrayBuffer / blob reader
   if (typeof fetch === 'function') {
     try {
-      const res = await fetch(uri);
+      const res = await fetch(rawUri);
       if (!res.ok) {
         throw new Error(`Fetch failed with HTTP status ${res.status}`);
       }
-      return await res.blob();
+
+      // Try res.arrayBuffer() directly
+      if (typeof res.arrayBuffer === 'function') {
+        try {
+          const ab = await res.arrayBuffer();
+          if (ab && typeof ab.byteLength === 'number') {
+            return ab;
+          }
+        } catch {
+          // Fall through to blob conversion
+        }
+      }
+
+      // Fallback: Read as Blob and convert to ArrayBuffer
+      if (typeof res.blob === 'function') {
+        const blob = await res.blob();
+        if (blob) {
+          if (typeof blob.arrayBuffer === 'function') {
+            return await blob.arrayBuffer();
+          }
+          if (typeof FileReader !== 'undefined') {
+            return await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(reader.result);
+              reader.onerror = () => reject(reader.error || new Error('FileReader failed to read blob'));
+              reader.readAsArrayBuffer(blob);
+            });
+          }
+        }
+      }
     } catch (fetchErr) {
       throw new Error(`Unable to read media file from local URI: ${fetchErr.message || fetchErr}`);
     }
@@ -319,14 +518,17 @@ async function readMediaUriToBlob(uri) {
 /**
  * Primary Upload Method:
  * Uploads media to the target Supabase storage bucket adhering to RLS policies.
+ * Sends raw binary ArrayBuffer data with strict content-type headers, avoiding
+ * React Native multipart FormData and Android text/plain false-flag MIME rejections.
  *
  * @param {Object} options
- * @param {string} options.uri - Local file URI or data URL
+ * @param {string|Object} options.uri - Local file URI, asset object, or data URL
  * @param {string} options.bucket - One of CANONICAL_BUCKETS
  * @param {string} options.userId - Authenticated user UUID
  * @param {string} [options.prefix='media'] - Filename prefix (e.g. 'avatar', 'post', 'chat')
  * @param {string} [options.contentType] - Optional explicit content-type
  * @param {number} [options.fileSize] - Optional pre-flight file size
+ * @param {string} [options.fileName] - Optional original file name
  * @returns {Promise<{ success: boolean, url?: string, path?: string, isPrivate?: boolean, error?: string }>}
  */
 export async function uploadMedia({
@@ -336,13 +538,19 @@ export async function uploadMedia({
   prefix = 'media',
   contentType = null,
   fileSize = null,
+  fileName = null,
   channelId = null,
 }) {
+  const rawUri = typeof uri === 'object' && uri !== null ? (uri.uri || uri.url) : uri;
+  const rawHint = contentType || (typeof uri === 'object' ? (uri?.mimeType || uri?.contentType || uri?.type) : null);
+  const rawSize = fileSize != null ? fileSize : (typeof uri === 'object' ? (uri?.fileSize || uri?.size) : null);
+  const rawName = fileName || (typeof uri === 'object' ? (uri?.fileName || uri?.name) : null);
+
   // If URI is already a remote URL (http/https), return it directly without re-uploading
-  if (!isLocalMediaUri(uri)) {
+  if (!isLocalMediaUri(rawUri)) {
     return {
       success: true,
-      url: uri,
+      url: rawUri,
       path: null,
       isRemote: true,
       isPrivate: false,
@@ -350,7 +558,14 @@ export async function uploadMedia({
   }
 
   // Pre-flight validation
-  const preflight = validateUploadPreflight({ bucket, userId, uri, fileSize, contentTypeHint: contentType });
+  const preflight = validateUploadPreflight({
+    bucket,
+    userId,
+    uri: rawUri,
+    fileSize: rawSize,
+    contentTypeHint: rawHint,
+    fileName: rawName,
+  });
   if (!preflight.valid) {
     return {
       success: false,
@@ -365,18 +580,16 @@ export async function uploadMedia({
       : `demo/${userId}/${prefix}_${Date.now()}.${preflight.ext}`;
     return {
       success: true,
-      url: uri,
+      url: rawUri,
       path: demoPath,
       isDemo: true,
       isPrivate: !preflight.cfg.public,
     };
   }
 
-  const safePath = buildSafeStoragePath(userId, prefix, preflight.ext, channelId);
-
-  let fileBlob;
+  let binaryData;
   try {
-    fileBlob = await readMediaUriToBlob(uri);
+    binaryData = await readMediaUriToBinary(rawUri);
   } catch (readErr) {
     console.warn('[Storage] Error reading file data:', readErr.message);
     return {
@@ -385,9 +598,17 @@ export async function uploadMedia({
     };
   }
 
-  // Enforce size check on actual blob
-  if (fileBlob && fileBlob.size != null && fileBlob.size > preflight.cfg.maxSizeBytes) {
-    const mbSize = (fileBlob.size / (1024 * 1024)).toFixed(1);
+  // Enforce empty file check and size check on actual binary data
+  const actualSize = binaryData?.byteLength ?? 0;
+  if (actualSize === 0) {
+    return {
+      success: false,
+      error: 'The selected photo appears to be empty (0 bytes). Please choose a valid image file.',
+    };
+  }
+
+  if (actualSize > preflight.cfg.maxSizeBytes) {
+    const mbSize = (actualSize / (1024 * 1024)).toFixed(1);
     const mbLimit = (preflight.cfg.maxSizeBytes / (1024 * 1024)).toFixed(0);
     return {
       success: false,
@@ -395,12 +616,29 @@ export async function uploadMedia({
     };
   }
 
-  // Upload to Supabase Storage
+  // Sniff magic bytes from actual binary data to determine true MIME type
+  let finalMime = preflight.mime;
+  let finalExt = preflight.ext;
+  const sniffed = sniffImageMimeType(binaryData);
+  if (sniffed && preflight.cfg.allowedMimeTypes.includes(sniffed.mime)) {
+    finalMime = sniffed.mime;
+    finalExt = sniffed.ext;
+  }
+
+  // Never allow text/plain or octet-stream for image buckets
+  if (finalMime === 'text/plain' || finalMime === 'application/octet-stream') {
+    finalMime = 'image/jpeg';
+    finalExt = 'jpg';
+  }
+
+  const safePath = buildSafeStoragePath(userId, prefix, finalExt, channelId);
+
+  // Upload raw binary ArrayBuffer to Supabase Storage
   try {
     const { error: uploadError } = await supabase.storage
       .from(bucket)
-      .upload(safePath, fileBlob, {
-        contentType: preflight.mime,
+      .upload(safePath, binaryData, {
+        contentType: finalMime,
         upsert: true,
       });
 
@@ -560,7 +798,9 @@ export default {
   CANONICAL_BUCKETS,
   BUCKET_CONFIG,
   isLocalMediaUri,
+  sniffImageMimeType,
   inferMimeAndExt,
+  readMediaUriToBinary,
   buildSafeStoragePath,
   validateUploadPreflight,
   uploadMedia,

@@ -128,118 +128,15 @@ export default function MatchesScreen() {
   const connections = matches.filter((m) => m.status === 'accepted');
 
   return (
-    <View style={[styles.root, { backgroundColor: colors.background }]}>
+    <View style={[styles.root, { backgroundColor: '#F4F8FC' }]}>
       <View style={styles.container}>
-        <GradientHeader
-          title="Connections & Chat"
-          subtitle="Shared journeys & active chats"
-          rightIcon="shield-checkmark-outline"
-          rightAction={() => router.push('/(auth)/guidelines')}
-        />
-
-        {/* Main Section Switcher: Inbox & Circles vs Hangouts vs Requests */}
-        <View style={styles.mainSwitcherWrapper}>
-          <View style={[styles.mainSwitcherContainer, { backgroundColor: 'rgba(251, 250, 247, 0.95)', borderColor: '#D7D2C8' }]}>
-            <TouchableOpacity
-              onPress={() => setMainSection('chats')}
-              style={[
-                styles.mainSwitcherBtn,
-                mainSection === 'chats' && styles.mainSwitcherBtnActive,
-              ]}
-              activeOpacity={0.8}
-            >
-              <Ionicons
-                name="chatbubbles"
-                size={14}
-                color={mainSection === 'chats' ? '#FAF8F3' : '#756345'}
-                style={{ marginRight: 5 }}
-              />
-              <Text
-                style={[
-                  styles.mainSwitcherTxt,
-                  mainSection === 'chats' && styles.mainSwitcherTxtActive,
-                ]}
-              >
-                Inbox & Circles
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              onPress={() => setMainSection('hangouts')}
-              style={[
-                styles.mainSwitcherBtn,
-                mainSection === 'hangouts' && styles.mainSwitcherBtnActive,
-              ]}
-              activeOpacity={0.8}
-            >
-              <Ionicons
-                name="wine"
-                size={14}
-                color={mainSection === 'hangouts' ? '#FAF8F3' : '#756345'}
-                style={{ marginRight: 5 }}
-              />
-              <Text
-                style={[
-                  styles.mainSwitcherTxt,
-                  mainSection === 'hangouts' && styles.mainSwitcherTxtActive,
-                ]}
-              >
-                Hangouts
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              onPress={() => setMainSection('requests')}
-              style={[
-                styles.mainSwitcherBtn,
-                mainSection === 'requests' && styles.mainSwitcherBtnActive,
-              ]}
-              activeOpacity={0.8}
-            >
-              <Ionicons
-                name="mail-outline"
-                size={14}
-                color={mainSection === 'requests' ? '#FAF8F3' : '#756345'}
-                style={{ marginRight: 5 }}
-              />
-              <Text
-                style={[
-                  styles.mainSwitcherTxt,
-                  mainSection === 'requests' && styles.mainSwitcherTxtActive,
-                ]}
-              >
-                Requests {pendingRequests.length > 0 ? `(${pendingRequests.length})` : ''}
-              </Text>
-              {pendingRequests.length > 0 && <View style={[styles.tabNotificationDot, { backgroundColor: '#B99A5E' }]} />}
-            </TouchableOpacity>
-          </View>
-        </View>
-
         {mainSection === 'hangouts' ? (
           <HangoutsListView
             key={hangoutsKey}
             onSelectHangout={(h) => setSelectedHangout(h)}
             onCreateHangout={() => setCreateHangoutVisible(true)}
           />
-        ) : mainSection === 'chats' ? (
-          <ChatInboxView
-            userId={user?.id}
-            onSelectConversation={(conv) => {
-              router.push({
-                pathname: `/chat/${conv.id}`,
-                params: {
-                  chatGroupId: conv.id,
-                  partnerName: conv.name,
-                  partnerAvatar: conv.avatar_url,
-                  destination: conv.destination,
-                  isGroup: !conv.is_direct ? 'true' : 'false',
-                  dates: 'Upcoming Journey',
-                },
-              });
-            }}
-            onCreateHangout={() => setCreateHangoutVisible(true)}
-          />
-        ) : (
+        ) : mainSection === 'requests' ? (
           <ScrollView
             contentContainerStyle={[
               styles.scrollBody,
@@ -247,9 +144,22 @@ export default function MatchesScreen() {
             ]}
             showsVerticalScrollIndicator={false}
             refreshControl={
-              <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />
+              <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#0A84FF" />
             }
           >
+            {/* Top Switcher Back to Chats */}
+            <View style={{ paddingHorizontal: 20, paddingTop: insets.top + 10, paddingBottom: 10 }}>
+              <TouchableOpacity
+                style={{ flexDirection: 'row', alignItems: 'center' }}
+                onPress={() => setMainSection('chats')}
+              >
+                <Ionicons name="arrow-back" size={20} color="#1A2B42" />
+                <Text style={{ fontFamily: FONTS.bold, fontSize: 16, color: '#1A2B42', marginLeft: 8 }}>
+                  Back to Chats
+                </Text>
+              </TouchableOpacity>
+            </View>
+
             {/* Segmented Sub-Tabs: Requests vs Connected Partners */}
             <View style={styles.subTabRow}>
               <TouchableOpacity
@@ -277,7 +187,7 @@ export default function MatchesScreen() {
                 pendingRequests.map((req) => {
                   const isIncoming = req.is_incoming !== false && req.user_a_id !== user?.id;
                   return (
-                    <View key={req.id} style={[styles.requestCard, { backgroundColor: 'rgba(251, 250, 247, 0.95)', borderColor: '#D7D2C8' }, SHADOWS.card]}>
+                    <View key={req.id} style={[styles.requestCard, { backgroundColor: '#FFFFFF', borderColor: 'rgba(10, 132, 255, 0.12)' }, SHADOWS.card]}>
                       <View style={styles.cardTopRow}>
                         <Avatar
                           uri={req.user?.avatar_url}
@@ -289,7 +199,7 @@ export default function MatchesScreen() {
 
                         <View style={styles.cardInfo}>
                           <View style={styles.nameScoreRow}>
-                            <Text style={[styles.userName, { color: colors.textPrimary }]}>{req.user?.name}</Text>
+                            <Text style={[styles.userName, { color: '#1A2B42' }]}>{req.user?.name}</Text>
                             <TrustBadge
                               score={req.user?.trust_score || 4.8}
                               verificationStatus={req.user?.verification_status}
@@ -297,58 +207,34 @@ export default function MatchesScreen() {
                             />
                           </View>
 
-                          <Text style={[styles.tripMeta, { color: colors.textSecondary }]} numberOfLines={1}>
-                            📍 {req.trip?.destination || 'Upcoming Trip'} ({req.trip?.dates || `${req.trip?.date_from || ''} – ${req.trip?.date_to || ''}`})
+                          <Text style={[styles.tripMeta, { color: '#718096' }]} numberOfLines={1}>
+                            📍 {req.trip?.destination || 'Upcoming Trip'}
                           </Text>
-
-                          {req.user?.travel_styles && (
-                            <Text style={[styles.stylesNote, { color: colors.textMuted }]}>
-                              Travel styles: {Array.isArray(req.user.travel_styles) ? req.user.travel_styles.slice(0, 2).join(', ') : req.user.travel_styles}
-                            </Text>
-                          )}
                         </View>
                       </View>
 
-                      {/* Initial Note */}
-                      {req.initialNote && (
-                        <View style={[styles.noteBox, { backgroundColor: '#F1EEE6', borderColor: '#D7D2C8', borderWidth: 1 }]}>
-                          <Text style={[styles.noteText, { color: colors.textSecondary }]}>"{req.initialNote}"</Text>
-                        </View>
-                      )}
-
-                      {/* Actions */}
                       {isIncoming ? (
-                        <View style={styles.requestActionsRow}>
+                        <View style={styles.cardActionsRow}>
                           <TouchableOpacity
+                            style={[styles.actionBtn, styles.declineBtn]}
                             onPress={() => handleDecline(req.id)}
-                            style={[styles.declineBtn, { backgroundColor: '#F1EEE6', borderColor: '#D7D2C8', borderWidth: 1 }]}
-                            activeOpacity={0.7}
+                            activeOpacity={0.8}
                           >
-                            <Text style={[styles.declineBtnText, { color: '#171817' }]}>Decline</Text>
+                            <Text style={styles.declineText}>Decline</Text>
                           </TouchableOpacity>
 
                           <TouchableOpacity
+                            style={[styles.actionBtn, styles.acceptBtn]}
                             onPress={() => handleAccept(req.id)}
-                            style={[styles.acceptBtn, { backgroundColor: '#171817', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)' }]}
-                            activeOpacity={0.85}
+                            activeOpacity={0.8}
                           >
-                            <Ionicons name="checkmark-circle" size={17} color="#B99A5E" style={{ marginRight: 6 }} />
-                            <Text style={[styles.acceptBtnText, { color: '#FBFAF7' }]}>Accept Connection</Text>
+                            <Text style={styles.acceptText}>Accept & Connect</Text>
                           </TouchableOpacity>
                         </View>
                       ) : (
-                        <View style={styles.requestActionsRow}>
-                          <View style={styles.pendingBadge}>
-                            <Ionicons name="time-outline" size={14} color="#756345" style={{ marginRight: 5 }} />
-                            <Text style={styles.pendingBadgeText}>Request Sent • Awaiting Response</Text>
-                          </View>
-                          <TouchableOpacity
-                            onPress={() => handleDecline(req.id)}
-                            style={[styles.declineBtn, { backgroundColor: '#F1EEE6', borderColor: '#D7D2C8', borderWidth: 1, paddingHorizontal: 12 }]}
-                            activeOpacity={0.7}
-                          >
-                            <Text style={[styles.declineBtnText, { color: '#756345', fontSize: 12 }]}>Withdraw</Text>
-                          </TouchableOpacity>
+                        <View style={styles.outgoingStatusRow}>
+                          <Ionicons name="time-outline" size={14} color="#718096" />
+                          <Text style={styles.outgoingStatusText}>Request Sent</Text>
                         </View>
                       )}
                     </View>
@@ -356,75 +242,63 @@ export default function MatchesScreen() {
                 })
               ) : (
                 <EmptyState
-                  icon="mail-unread-outline"
-                  title="No pending requests"
-                  description="When other MaybeWe travelers reach out to join your trips, their connection requests will appear here."
+                  icon="paper-plane-outline"
+                  title="No Pending Requests"
+                  subtitle="When travelers invite you to coordinate trips, their requests appear here."
                 />
               )
-            ) : (
-              /* Connected Partners Tab */
-              connections.length > 0 ? (
-                connections.map((conn) => (
-                  <View key={conn.id} style={[styles.requestCard, { backgroundColor: 'rgba(251, 250, 247, 0.95)', borderColor: '#D7D2C8' }, SHADOWS.card]}>
-                    <View style={styles.cardTopRow}>
-                      <Avatar
-                        uri={conn.user?.avatar_url}
-                        name={conn.user?.name}
-                        size={56}
-                        verified={conn.user?.verification_status === 'verified'}
-                        ringVariant="peach"
-                      />
-
-                      <View style={styles.cardInfo}>
-                        <View style={styles.nameScoreRow}>
-                          <Text style={[styles.userName, { color: colors.textPrimary }]}>{conn.user?.name}</Text>
-                          <TrustBadge
-                            score={conn.user?.trust_score || 4.9}
-                            verificationStatus={conn.user?.verification_status}
-                            variant="compact"
-                          />
-                        </View>
-
-                        <Text style={[styles.tripMeta, { color: colors.textSecondary }]} numberOfLines={1}>
-                          📍 {conn.trip?.destination || 'Upcoming Trip'} ({conn.trip?.dates || `${conn.trip?.date_from || ''} – ${conn.trip?.date_to || ''}`})
-                        </Text>
-
-                        <Text style={[styles.stylesNote, { color: '#756345' }]}>
-                          Connected Travel Partner
-                        </Text>
-                      </View>
-                    </View>
-
-                    <View style={styles.requestActionsRow}>
-                      <TouchableOpacity
-                        onPress={() => openReview(conn)}
-                        style={[styles.declineBtn, { backgroundColor: '#F1EEE6', borderColor: '#D7D2C8', borderWidth: 1, flexDirection: 'row', alignItems: 'center' }]}
-                        activeOpacity={0.7}
-                      >
-                        <Ionicons name="star-outline" size={14} color="#756345" style={{ marginRight: 5 }} />
-                        <Text style={[styles.declineBtnText, { color: '#756345' }]}>Review</Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        onPress={() => openChat(conn)}
-                        style={[styles.acceptBtn, { backgroundColor: '#171817', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.12)', flexDirection: 'row', alignItems: 'center' }]}
-                        activeOpacity={0.85}
-                      >
-                        <Ionicons name="chatbubbles" size={15} color="#B99A5E" style={{ marginRight: 6 }} />
-                        <Text style={[styles.acceptBtnText, { color: '#FBFAF7' }]}>Open Chat</Text>
-                      </TouchableOpacity>
-                    </View>
+            ) : connections.length > 0 ? (
+              connections.map((c) => (
+                <TouchableOpacity
+                  key={c.id}
+                  style={[styles.connectionCard, { backgroundColor: '#FFFFFF', borderColor: 'rgba(10, 132, 255, 0.12)' }, SHADOWS.card]}
+                  activeOpacity={0.88}
+                  onPress={() => openChat(c)}
+                >
+                  <Avatar
+                    uri={c.user?.avatar_url}
+                    name={c.user?.name}
+                    size={52}
+                    verified={c.user?.verification_status === 'verified'}
+                    ringVariant="gold"
+                  />
+                  <View style={styles.cardInfo}>
+                    <Text style={[styles.userName, { color: '#1A2B42' }]}>{c.user?.name}</Text>
+                    <Text style={[styles.tripMeta, { color: '#718096' }]} numberOfLines={1}>
+                      📍 {c.trip?.destination || 'Connected Traveler'}
+                    </Text>
                   </View>
-                ))
-              ) : (
-                <EmptyState
-                  icon="people-outline"
-                  title="No connected partners yet"
-                  description="When you accept connection requests from fellow travelers, you can coordinate trips, chat directly, and write reviews here."
-                />
-              )
+                  <Ionicons name="chatbubble-ellipses-outline" size={20} color="#0A84FF" />
+                </TouchableOpacity>
+              ))
+            ) : (
+              <EmptyState
+                icon="people-outline"
+                title="No Connected Partners Yet"
+                subtitle="Accept connection requests or invite travelers to start messaging."
+              />
             )}
           </ScrollView>
+        ) : (
+          /* Default Main Chats Tab View Matching Visual Reference */
+          <ChatInboxView
+            userId={user?.id}
+            onSelectConversation={(conv) => {
+              conv.unread_count = 0;
+              router.push({
+                pathname: `/chat/${conv.id}`,
+                params: {
+                  chatGroupId: conv.id,
+                  partnerName: conv.name,
+                  partnerAvatar: conv.avatar_url,
+                  destination: conv.destination,
+                  isGroup: !conv.is_direct ? 'true' : 'false',
+                  dates: 'Upcoming Journey',
+                },
+              });
+            }}
+            onCreateHangout={() => setCreateHangoutVisible(true)}
+          />
         )}
       </View>
 

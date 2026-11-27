@@ -1,3 +1,8 @@
+// ============================================================================
+// MAYBEWE COMMUNITY SAFETY & TRAVEL PRINCIPLES (app/(auth)/guidelines.jsx)
+// Minimal, clean, modern mobile-first screen matching MaybeWe visual language
+// ============================================================================
+
 import React, { useState } from 'react';
 import {
   View,
@@ -5,37 +10,45 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
+  ActivityIndicator,
+  Platform,
 } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { COLORS, RADII, SHADOWS, FONTS, PALETTE } from '../../lib/theme';
-import PrimaryButton from '../../components/ui/PrimaryButton';
+import { FONTS } from '../../lib/theme';
 import { useAuth } from '../../lib/authContext';
+import MaybeWeBrandLogo from '../../components/ui/MaybeWeBrandLogo';
 
-const GUIDELINES = [
+const PRINCIPLES = [
   {
-    icon: 'heart-circle-outline',
+    id: 'respect',
+    icon: 'people-outline',
     title: 'Respect others',
     desc: 'Treat fellow travelers with warmth and courtesy. We celebrate diversity of cultures, backgrounds, and travel rhythms.',
   },
   {
-    icon: 'chatbubbles-outline',
+    id: 'conversations',
+    icon: 'chatbubble-ellipses-outline',
     title: 'Keep conversations safe',
-    desc: 'Get to know your matches within MaybeWe before deciding to share external contact details.',
+    desc: 'Get to know your travel matches within MaybeWe before deciding to share external contact details.',
   },
   {
-    icon: 'cafe-outline',
+    id: 'public_places',
+    icon: 'location-outline',
     title: 'Meet in public places',
-    desc: 'For your first meeting, always choose a busy, well-lit cafe, museum, landmark, or transit hub.',
+    desc: 'For your first meetup, always choose a busy, well-lit cafe, museum, landmark, or public transit hub.',
   },
   {
+    id: 'financial',
     icon: 'card-outline',
     title: 'Never share financial info',
-    desc: 'Never wire money, cover upfront travel bookings for strangers, or share banking credentials.',
+    desc: 'Never wire money, cover upfront travel bookings for strangers, or share banking credentials or OTPs.',
   },
   {
-    icon: 'warning-outline',
+    id: 'report',
+    icon: 'shield-outline',
     title: 'Report suspicious behavior',
     desc: 'Help protect the community. Easily report or block any traveler who crosses boundaries or acts suspiciously.',
   },
@@ -49,72 +62,123 @@ export default function GuidelinesScreen() {
 
   const handleAgree = async () => {
     setLoading(true);
-    await agreeToGuidelines();
-    console.log('[Guidelines] session immediately before navigation to verification:', {
-      hasSession: !!session,
-      userId: session?.user?.id || user?.id || profile?.id || 'NONE',
-    });
-    setLoading(false);
-    router.push('/(auth)/verification');
+    try {
+      await agreeToGuidelines();
+      console.log('[Guidelines] session immediately before navigation to verification:', {
+        hasSession: Boolean(session),
+        userId: session?.user?.id || user?.id || profile?.id || 'NONE',
+      });
+      router.push('/(auth)/verification');
+    } catch (err) {
+      console.warn('[Guidelines] Error agreeing to guidelines:', err);
+      // Fallback navigation in case of unexpected exception
+      router.push('/(auth)/verification');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleBack = () => {
+    if (typeof router.canGoBack === 'function' && router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(auth)/signup');
+    }
   };
 
   return (
     <View style={styles.root}>
-      <View style={[styles.container, { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 20 }]}>
-        {/* Top Bar with Back Button */}
-        <View style={styles.topBar}>
-          <TouchableOpacity
-            onPress={() => {
-              if (router.canGoBack()) {
-                router.back();
-              } else {
-                router.replace('/(tabs)/profile');
-              }
-            }}
-            style={styles.backButton}
-            activeOpacity={0.7}
-            accessibilityLabel="Go back"
-          >
-            <Ionicons name="arrow-back" size={20} color={PALETTE.nearBlack} />
-            <Text style={styles.backButtonText}>Back</Text>
-          </TouchableOpacity>
+      <StatusBar style="dark" />
+
+      {/* Top Header Bar */}
+      <View
+        style={[
+          styles.topBar,
+          { paddingTop: Math.max(insets.top, 16) + 6 },
+        ]}
+      >
+        <TouchableOpacity
+          onPress={handleBack}
+          style={styles.backButton}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+        >
+          <Ionicons name="chevron-back" size={20} color="#0F172A" />
+        </TouchableOpacity>
+
+        <View style={styles.logoWrapper}>
+          <MaybeWeBrandLogo width={120} height={34} />
         </View>
 
-        <View style={styles.header}>
-          <View style={styles.badge}>
-            <Ionicons name="shield-checkmark" size={16} color={PALETTE.nearBlack} />
-            <Text style={styles.badgeText}>COMMUNITY SAFETY</Text>
-          </View>
-          <Text style={styles.title}>Our Travel Principles</Text>
-          <Text style={styles.subtitle}>
-            MaybeWe is founded on mutual trust, shared adventures, and personal security.
-          </Text>
-        </View>
-
-        <ScrollView style={styles.list} showsVerticalScrollIndicator={false}>
-          {GUIDELINES.map((item, idx) => (
-            <View key={idx} style={[styles.card, SHADOWS.card]}>
-              <View style={styles.iconCircle}>
-                <Ionicons name={item.icon} size={22} color={PALETTE.nearBlack} />
-              </View>
-              <View style={styles.textContainer}>
-                <Text style={styles.cardTitle}>{item.title}</Text>
-                <Text style={styles.cardDesc}>{item.desc}</Text>
-              </View>
-            </View>
-          ))}
-        </ScrollView>
-
-        <View style={styles.footer}>
-          <PrimaryButton
-            title="I Agree & Continue  →"
-            size="lg"
-            loading={loading}
-            onPress={handleAgree}
-            icon="checkmark-circle-outline"
-          />
-        </View>
+        <View style={styles.topBarSpacer} />
       </View>
+
+      <ScrollView
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: Math.max(insets.bottom, 16) + 24 },
+        ]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.contentContainer}>
+          {/* Subtle Safety Indicator Badge */}
+          <View style={styles.badgeWrapper}>
+            <View style={styles.badge}>
+              <Ionicons name="shield-checkmark" size={13} color="#0A84FF" />
+              <Text style={styles.badgeText}>COMMUNITY SAFETY</Text>
+            </View>
+          </View>
+
+          {/* Heading & Subtitle */}
+          <View style={styles.headerSection}>
+            <Text style={styles.headingText}>Our Travel Principles</Text>
+            <Text style={styles.subtitleText}>
+              MaybeWe is founded on mutual trust, shared adventures, and personal security.
+            </Text>
+          </View>
+
+          {/* Compact, Elegant Principles Cards */}
+          <View style={styles.principlesContainer}>
+            {PRINCIPLES.map((item) => (
+              <View key={item.id} style={styles.principleCard}>
+                <View style={styles.iconCircle}>
+                  <Ionicons name={item.icon} size={19} color="#0A84FF" />
+                </View>
+                <View style={styles.textContainer}>
+                  <Text style={styles.principleTitle}>{item.title}</Text>
+                  <Text style={styles.principleDesc}>{item.desc}</Text>
+                </View>
+              </View>
+            ))}
+          </View>
+
+          {/* Action Footer: Rounded MaybeWe-Blue Button */}
+          <View style={styles.footer}>
+            <TouchableOpacity
+              style={styles.agreeBtn}
+              onPress={handleAgree}
+              disabled={loading}
+              activeOpacity={0.88}
+              accessibilityRole="button"
+              accessibilityLabel="I Agree & Continue"
+            >
+              {loading ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <View style={styles.agreeBtnRow}>
+                  <Text style={styles.agreeBtnText}>I Agree & Continue</Text>
+                  <Ionicons name="arrow-forward" size={17} color="#FFFFFF" style={styles.agreeBtnIcon} />
+                </View>
+              )}
+            </TouchableOpacity>
+
+            <Text style={styles.legalNotice}>
+              By continuing, you agree to uphold our Community Standards during all trips and interactions.
+            </Text>
+          </View>
+        </View>
+      </ScrollView>
     </View>
   );
 }
@@ -122,115 +186,175 @@ export default function GuidelinesScreen() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: PALETTE.warmOffWhite,
-  },
-  container: {
-    flex: 1,
-    backgroundColor: 'transparent',
-    paddingHorizontal: 22,
+    backgroundColor: '#F4F8FC',
   },
   topBar: {
-    width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 16,
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingBottom: 10,
+    backgroundColor: '#F4F8FC',
   },
   backButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 8,
-    paddingHorizontal: 12,
+    width: 40,
+    height: 40,
     borderRadius: 20,
-    backgroundColor: PALETTE.white,
+    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: PALETTE.borderGrey,
+    borderColor: 'rgba(10, 132, 255, 0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Platform.select({
+      web: { boxShadow: '0 2px 8px rgba(10, 132, 255, 0.06)' },
+      ios: { shadowColor: '#0A84FF', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.08, shadowRadius: 5 },
+      android: { elevation: 2 },
+    }),
   },
-  backButtonText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 14,
-    color: PALETTE.nearBlack,
-    marginLeft: 6,
+  logoWrapper: {
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  header: {
-    marginBottom: 20,
+  topBarSpacer: {
+    width: 40,
+  },
+  scrollContent: {
+    flexGrow: 1,
+    paddingHorizontal: 20,
+    paddingTop: 4,
+  },
+  contentContainer: {
+    width: '100%',
+    maxWidth: 440,
+    alignSelf: 'center',
+  },
+  badgeWrapper: {
+    alignItems: 'flex-start',
+    marginBottom: 8,
   },
   badge: {
     flexDirection: 'row',
     alignItems: 'center',
-    alignSelf: 'flex-start',
-    backgroundColor: PALETTE.white,
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: RADII.sm,
+    backgroundColor: 'rgba(10, 132, 255, 0.08)',
     borderWidth: 1,
-    borderColor: PALETTE.borderGrey,
+    borderColor: 'rgba(10, 132, 255, 0.18)',
+    borderRadius: 20,
+    paddingVertical: 5,
+    paddingHorizontal: 12,
     gap: 6,
-    marginBottom: 12,
   },
   badgeText: {
     fontFamily: FONTS.bold,
     fontSize: 11,
     fontWeight: '700',
-    color: PALETTE.nearBlack,
-    letterSpacing: 1.5,
+    color: '#0A84FF',
+    letterSpacing: 1.2,
   },
-  title: {
-    fontFamily: FONTS.extraBold,
-    fontSize: 28,
+  headerSection: {
+    marginBottom: 16,
+  },
+  headingText: {
+    fontFamily: FONTS.bold,
+    fontSize: 24,
     fontWeight: '800',
-    color: PALETTE.nearBlack,
-    letterSpacing: -0.5,
-    marginBottom: 8,
+    color: '#0F172A',
+    letterSpacing: -0.4,
+    marginBottom: 6,
   },
-  subtitle: {
+  subtitleText: {
     fontFamily: FONTS.regular,
     fontSize: 14,
-    color: PALETTE.mediumGrey,
-    lineHeight: 21,
+    color: '#64748B',
+    lineHeight: 20,
   },
-  list: {
-    flex: 1,
+  principlesContainer: {
+    width: '100%',
+    marginBottom: 8,
   },
-  card: {
+  principleCard: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    backgroundColor: PALETTE.white,
-    borderRadius: RADII.xl,
-    padding: 18,
-    marginBottom: 12,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 14,
     borderWidth: 1,
-    borderColor: PALETTE.borderGrey,
-    ...SHADOWS.card,
+    borderColor: 'rgba(10, 132, 255, 0.10)',
+    marginBottom: 10,
+    alignSelf: 'stretch',
+    width: '100%',
+    ...Platform.select({
+      web: { boxShadow: '0 2px 8px rgba(10, 132, 255, 0.04)' },
+      ios: { shadowColor: '#0A84FF', shadowOffset: { width: 0, height: 1.5 }, shadowOpacity: 0.05, shadowRadius: 4 },
+      android: { elevation: 1 },
+    }),
   },
   iconCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: PALETTE.warmOffWhite,
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: 'rgba(10, 132, 255, 0.08)',
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 14,
-    borderWidth: 1,
-    borderColor: PALETTE.borderGrey,
+    marginRight: 12,
   },
   textContainer: {
     flex: 1,
   },
-  cardTitle: {
+  principleTitle: {
+    fontFamily: FONTS.bold,
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginBottom: 3,
+    letterSpacing: -0.2,
+  },
+  principleDesc: {
+    fontFamily: FONTS.regular,
+    fontSize: 13,
+    color: '#64748B',
+    lineHeight: 18.5,
+  },
+  footer: {
+    width: '100%',
+    alignSelf: 'stretch',
+    paddingTop: 8,
+  },
+  agreeBtn: {
+    width: '100%',
+    alignSelf: 'stretch',
+    height: 50,
+    borderRadius: 14,
+    backgroundColor: '#0A84FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 10,
+    ...Platform.select({
+      web: { boxShadow: '0 4px 14px rgba(10, 132, 255, 0.28)' },
+      ios: { shadowColor: '#0A84FF', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.25, shadowRadius: 8 },
+      android: { elevation: 3 },
+    }),
+  },
+  agreeBtnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  agreeBtnText: {
     fontFamily: FONTS.bold,
     fontSize: 16,
     fontWeight: '700',
-    color: PALETTE.nearBlack,
-    marginBottom: 4,
-    letterSpacing: -0.2,
+    color: '#FFFFFF',
+    letterSpacing: 0.2,
   },
-  cardDesc: {
+  agreeBtnIcon: {
+    marginLeft: 8,
+  },
+  legalNotice: {
     fontFamily: FONTS.regular,
-    fontSize: 13,
-    color: PALETTE.mediumGrey,
-    lineHeight: 19,
-  },
-  footer: {
-    paddingTop: 12,
+    fontSize: 12,
+    color: '#94A3B8',
+    textAlign: 'center',
+    lineHeight: 17,
+    paddingHorizontal: 8,
   },
 });
