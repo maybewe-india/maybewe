@@ -237,8 +237,8 @@ export async function saveStoredReads(reads) {
  * Returns formatted list of Direct, Hangout, and Trip group chats with unread counts
  */
 export async function fetchConversations(userId = 'user-demo-priya') {
-  // If Supabase is connected, query chat_groups and chat_group_members
-  if (isSupabaseConfigured && userId) {
+  // If Supabase is connected and user is a real Supabase user
+  if (isSupabaseConfigured && userId && isValidUUID(userId)) {
     try {
       const { data: memberRows, error: mErr } = await supabase
         .from('chat_group_members')
@@ -1008,11 +1008,8 @@ export async function getTripChatGroup(tripId) {
  * Enriches with reactions, reply excerpts, and travel objects
  */
 export async function fetchGroupMessages(groupId, { limit = 50, before = null } = {}) {
-  // If Supabase is connected
-  if (isSupabaseConfigured && groupId) {
-    if (!isValidUUID(groupId)) {
-      return [];
-    }
+  // If Supabase is connected with real database UUID
+  if (isSupabaseConfigured && groupId && isValidUUID(groupId)) {
     try {
       let query = supabase
         .from('chat_messages')
@@ -1189,20 +1186,8 @@ export async function sendChatMessage({
     created_at: new Date().toISOString(),
   };
 
-  // If Supabase is connected
-  if (isSupabaseConfigured && senderId && senderId !== 'system') {
-    if (!isValidUUID(groupId)) {
-      return {
-        success: false,
-        error: 'Cannot send message to an invalid conversation identifier in production.',
-      };
-    }
-    if (!isValidUUID(senderId)) {
-      return {
-        success: false,
-        error: 'Cannot send message from an invalid user identifier in production.',
-      };
-    }
+  // If Supabase is connected with real database UUIDs
+  if (isSupabaseConfigured && senderId && senderId !== 'system' && isValidUUID(groupId) && isValidUUID(senderId)) {
 
     // 1. Upload local attachment to 'chat-media' bucket pre-flight to prevent broken image messages
     let uploadedStoragePath = null;

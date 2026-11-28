@@ -88,6 +88,21 @@ export default function LoginScreen() {
     }
   };
 
+  const handleDemoSignIn = async () => {
+    setLoading(true);
+    setErrorMessage('');
+    try {
+      const res = await login('demo@maybewe.com', 'demo');
+      if (res?.success) {
+        router.replace('/(tabs)');
+      }
+    } catch (e) {
+      setErrorMessage('Could not initialize demo traveler session.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleForgotPassword = () => {
     if (isNavigatingRef.current) return;
     isNavigatingRef.current = true;
@@ -291,6 +306,19 @@ export default function LoginScreen() {
                   <Text style={styles.googleBtnText}>Continue with Google</Text>
                 </>
               )}
+            </TouchableOpacity>
+
+            {/* Demo Traveler Access for Verification and Preview */}
+            <TouchableOpacity
+              style={styles.demoBtn}
+              onPress={handleDemoSignIn}
+              disabled={loading || googleLoading}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel="Explore as Demo Traveler"
+            >
+              <Ionicons name="sparkles" size={16} color="#0A84FF" style={{ marginRight: 8 }} />
+              <Text style={styles.demoBtnText}>Explore as Demo Traveler</Text>
             </TouchableOpacity>
           </View>
 
@@ -509,6 +537,25 @@ const styles = StyleSheet.create({
   },
   googleBtnDisabled: {
     opacity: 0.7,
+  },
+  demoBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '100%',
+    alignSelf: 'stretch',
+    height: 48,
+    borderRadius: 14,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    marginTop: 12,
+  },
+  demoBtnText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#0A84FF',
   },
   googleBtnText: {
     fontFamily: FONTS.semiBold,

@@ -374,6 +374,24 @@ export default function SettingsScreen() {
 
           <View style={styles.rowDivider} />
 
+          {/* 6b. Safety & Moderation Operations Desk */}
+          <TouchableOpacity
+            style={styles.settingRow}
+            activeOpacity={0.7}
+            onPress={() => router.push('/admin/moderation')}
+          >
+            <View style={styles.settingIconWrap}>
+              <Ionicons name="shield-checkmark-outline" size={20} color="#0A84FF" />
+            </View>
+            <View style={styles.settingTextCol}>
+              <Text style={styles.settingTitle}>Trust & Safety Queue</Text>
+              <Text style={styles.settingSubtitle}>Review community reports & moderation actions</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={19} color="#94A3B8" />
+          </TouchableOpacity>
+
+          <View style={styles.rowDivider} />
+
           {/* 7. About MaybeWe */}
           <TouchableOpacity
             style={styles.settingRow}

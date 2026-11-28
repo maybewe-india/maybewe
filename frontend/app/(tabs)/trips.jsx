@@ -209,28 +209,10 @@ export default function TripsScreen() {
     }
 
     if (tripIdParam) {
-      const target = trips.find((t) => String(t.id) === String(tripIdParam));
-      if (target) {
-        handledDeepLinkRef.current = sig;
-        setSelectedTrip(target);
-        loadTripDetailsExtra(target);
-        setCurrentScreen('details');
-      } else {
-        let active = true;
-        getTripById(String(tripIdParam), user?.id || null).then((fetched) => {
-          if (active && fetched) {
-            handledDeepLinkRef.current = sig;
-            setSelectedTrip(fetched);
-            loadTripDetailsExtra(fetched);
-            setCurrentScreen('details');
-          }
-        });
-        return () => {
-          active = false;
-        };
-      }
+      handledDeepLinkRef.current = sig;
+      router.push(`/trips/${tripIdParam}`);
     }
-  }, [params?.action, params?.destination, params?.tripId, trips, user?.id]);
+  }, [params?.action, params?.destination, params?.tripId, router]);
 
   const loadSavedAndMembershipState = async () => {
     if (!user?.id) return;
@@ -1961,9 +1943,7 @@ export default function TripsScreen() {
                       key={trip.id}
                       style={styles.tripCardRoot}
                       onPress={() => {
-                        setSelectedTrip(trip);
-                        loadTripDetailsExtra(trip);
-                        setCurrentScreen('details');
+                        if (trip?.id) router.push(`/trips/${trip.id}`);
                       }}
                       activeOpacity={0.92}
                     >
@@ -2174,9 +2154,7 @@ export default function TripsScreen() {
                         <TouchableOpacity
                           style={styles.myTripHeaderRow}
                           onPress={() => {
-                            setSelectedTrip(trip);
-                            loadTripDetailsExtra(trip);
-                            setCurrentScreen('details');
+                            if (trip?.id) router.push(`/trips/${trip.id}`);
                           }}
                           activeOpacity={0.8}
                         >
@@ -2229,9 +2207,7 @@ export default function TripsScreen() {
                           <TouchableOpacity
                             style={styles.myTripSecondaryActionBtn}
                             onPress={() => {
-                              setSelectedTrip(trip);
-                              loadTripDetailsExtra(trip);
-                              setCurrentScreen('details');
+                              if (trip?.id) router.push(`/trips/${trip.id}`);
                             }}
                           >
                             <Ionicons name="eye-outline" size={15} color="#0A84FF" />
@@ -2274,7 +2250,6 @@ export default function TripsScreen() {
   return (
     <View style={styles.screenRoot}>
       {currentScreen === 'plan' && renderPlanScreen()}
-      {currentScreen === 'details' && selectedTrip && renderDetailsScreen()}
       {currentScreen === 'join' && renderJoinScreen()}
 
       {/* 1. Reusable Calendar Picker Modal */}
@@ -2558,10 +2533,8 @@ export default function TripsScreen() {
               onPress={() => {
                 const target = createdTripData;
                 setTripCreatedModalVisible(false);
-                if (target) {
-                  setSelectedTrip(target);
-                  loadTripDetailsExtra(target);
-                  setCurrentScreen('details');
+                if (target?.id) {
+                  router.push(`/trips/${target.id}`);
                 }
               }}
             >

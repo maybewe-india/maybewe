@@ -40,6 +40,7 @@ import HangoutDetailModal from '../../components/HangoutDetailModal';
 import LiveLocationCard from '../../components/LiveLocationCard';
 import LiveLocationConsentModal from '../../components/LiveLocationConsentModal';
 import LiveLocationMapModal from '../../components/LiveLocationMapModal';
+import FeatureNoticeModal from '../../components/FeatureNoticeModal';
 import {
   getActiveLiveLocationSession,
   formatRemainingTime,
@@ -107,6 +108,7 @@ export default function ChatScreen() {
   const [addToTripPlaceId, setAddToTripPlaceId] = useState(null);
   const [selectedHangoutId, setSelectedHangoutId] = useState(null);
   const [viewingPhoto, setViewingPhoto] = useState(null);
+  const [featureNotice, setFeatureNotice] = useState(null); // { visible: boolean, type: string }
 
   const flatListRef = useRef(null);
 
@@ -826,8 +828,31 @@ export default function ChatScreen() {
       );
     }
 
+    const prevMsg = index > 0 ? messages[index - 1] : null;
+    const nextMsg = index < messages.length - 1 ? messages[index + 1] : null;
+
+    const isPrevSameSender = prevMsg && !prevMsg.is_system && (prevMsg.sender_id === item.sender_id);
+    const isNextSameSender = nextMsg && !nextMsg.is_system && (nextMsg.sender_id === item.sender_id);
+
+    const bubbleCornerStyle = isMine
+      ? {
+          borderTopRightRadius: isPrevSameSender && !showDaySeparator ? 6 : 18,
+          borderBottomRightRadius: isNextSameSender ? 6 : 4,
+          borderTopLeftRadius: 18,
+          borderBottomLeftRadius: 18,
+        }
+      : {
+          borderTopLeftRadius: isPrevSameSender && !showDaySeparator ? 6 : 18,
+          borderBottomLeftRadius: isNextSameSender ? 6 : 4,
+          borderTopRightRadius: 18,
+          borderBottomRightRadius: 18,
+        };
+
     return (
-      <View style={styles.messageRowWrapper}>
+      <View style={[
+        styles.messageRowWrapper,
+        isPrevSameSender && !showDaySeparator ? styles.consecutiveRowWrapper : styles.initialRowWrapper,
+      ]}>
         {showDaySeparator && (
           <View style={styles.daySeparator}>
             <Text style={styles.daySeparatorText}>{dayText}</Text>
@@ -837,15 +862,19 @@ export default function ChatScreen() {
         <View style={[styles.messageRow, isMine ? styles.myRow : styles.theirRow]}>
           {/* Avatar for group messages */}
           {!isMine && isGroupChat && (
-            <Image
-              source={{ uri: item.sender_avatar || 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500' }}
-              style={styles.senderAvatarMini}
-            />
+            !isNextSameSender ? (
+              <Image
+                source={{ uri: item.sender_avatar || 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500' }}
+                style={styles.senderAvatarMini}
+              />
+            ) : (
+              <View style={styles.senderAvatarPlaceholder} />
+            )
           )}
 
           <View style={{ maxWidth: '82%' }}>
             {/* Sender Name in Group Chat */}
-            {!isMine && isGroupChat && item.sender_name && (
+            {!isMine && isGroupChat && item.sender_name && !isPrevSameSender && (
               <Text style={styles.senderNameLabel}>{item.sender_name}</Text>
             )}
 
@@ -855,6 +884,7 @@ export default function ChatScreen() {
               style={[
                 styles.messageBubble,
                 isMine ? styles.myBubble : styles.theirBubble,
+                bubbleCornerStyle,
                 SHADOWS.card,
               ]}
             >
@@ -915,7 +945,7 @@ export default function ChatScreen() {
                   data={item.metadata}
                   onViewPlace={(pId) => setSelectedPlaceId(pId)}
                   onAddToTrip={(pId) => setAddToTripPlaceId(pId)}
-                  onViewTrip={(tId) => router.push('/(tabs)/trips')}
+                  onViewTrip={(tId) => router.push(tId ? `/trips/${tId}` : '/(tabs)/trips')}
                   onOpenHangout={(hId) => setSelectedHangoutId(hId)}
                 />
               )}
@@ -977,70 +1007,96 @@ export default function ChatScreen() {
 
   return (
     <View style={styles.root}>
-      {/* Background Mountain Atmosphere Image */}
-      <ImageBackground
-        source={HERO_IMAGE}
-        style={StyleSheet.absoluteFillObject}
-        resizeMode="cover"
-      >
+      {/* Clean Subtle Light MaybeWe Background */}
+      <View style={[StyleSheet.absoluteFillObject, { backgroundColor: '#F4F8FC' }]}>
         <LinearGradient
-          colors={['rgba(244, 248, 252, 0.78)', 'rgba(238, 244, 250, 0.90)', 'rgba(232, 241, 250, 0.96)']}
+          colors={['#F8FAFC', '#EFF6FF', '#F4F8FC']}
           style={StyleSheet.absoluteFillObject}
         />
-      </ImageBackground>
+      </View>
 
       {/* Header */}
-      <View style={[styles.header, { paddingTop: insets.top + 6 }]}>
+      <View style={[styles.header, { paddingTop: Math.max(insets.top, 12) + 4 }]}>
         <View style={styles.headerLeft}>
-          <TouchableOpacity onPress={() => router.back()} style={styles.backBtn} activeOpacity={0.7}>
-            <Ionicons name="arrow-back" size={22} color="#1A2B42" />
+          <TouchableOpacity
+            onPress={() => router.back()}
+            style={styles.backBtn}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel="Back to conversations"
+          >
+            <Ionicons name="arrow-back" size={20} color="#0F172A" />
           </TouchableOpacity>
 
-          <Avatar
-            uri={displayAvatar}
-            name={displayName}
-            size={40}
-            online={true}
-            verified={partnerVerified === 'true' || partnerVerified === true}
-          />
+          <TouchableOpacity
+            activeOpacity={isGroupChat ? 1 : 0.85}
+            onPress={() => {
+              if (!isGroupChat && (paramPartnerId || resolvedId)) {
+                router.push(`/profile/${paramPartnerId || resolvedId}`);
+              }
+            }}
+            style={styles.headerProfileTouch}
+          >
+            <Avatar
+              uri={displayAvatar}
+              name={displayName}
+              size={42}
+              online={true}
+              verified={partnerVerified === 'true' || partnerVerified === true}
+            />
 
-          <View style={styles.headerTitleColumn}>
-            <Text style={styles.headerName} numberOfLines={1}>
-              {displayName}
-            </Text>
-            <Text style={styles.headerSubtitle} numberOfLines={1}>
-              Online
-            </Text>
-          </View>
+            <View style={styles.headerTitleColumn}>
+              <View style={styles.headerNameRow}>
+                <Text style={styles.headerName} numberOfLines={1}>
+                  {displayName}
+                </Text>
+                {(partnerVerified === 'true' || partnerVerified === true) && (
+                  <Ionicons name="checkmark-circle" size={15} color="#0A84FF" style={{ marginLeft: 4 }} />
+                )}
+              </View>
+              <View style={styles.onlineStatusRow}>
+                <View style={styles.onlineDot} />
+                <Text style={styles.headerSubtitle} numberOfLines={1}>
+                  {isGroupChat ? `${groupMembersCount || 4} travelers in circle` : 'Active now'}
+                </Text>
+              </View>
+            </View>
+          </TouchableOpacity>
         </View>
 
         <View style={styles.headerRight}>
           <TouchableOpacity
             style={styles.headerIconBtn}
             activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel="Encrypted Video Call"
             onPress={() => {
-              Alert.alert('Video Call', 'Direct encrypted video calling is arriving in the next release.');
+              setFeatureNotice({ visible: true, type: 'video_call' });
             }}
           >
-            <Ionicons name="videocam-outline" size={22} color="#1A2B42" />
+            <Ionicons name="videocam-outline" size={20} color="#0F172A" />
           </TouchableOpacity>
 
           <TouchableOpacity
             style={styles.headerIconBtn}
             activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel="Voice Call"
             onPress={() => {
-              Alert.alert('Voice Call', 'Direct voice calling is arriving in the next release.');
+              setFeatureNotice({ visible: true, type: 'voice_call' });
             }}
           >
-            <Ionicons name="call-outline" size={20} color="#1A2B42" />
+            <Ionicons name="call-outline" size={19} color="#0F172A" />
           </TouchableOpacity>
 
           <TouchableOpacity
             style={styles.headerIconBtn}
             activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel="Chat Options and Safety"
             onPress={() => setReportModalVisible(true)}
           >
-            <Ionicons name="ellipsis-vertical" size={20} color="#1A2B42" />
+            <Ionicons name="ellipsis-vertical" size={18} color="#0F172A" />
           </TouchableOpacity>
         </View>
       </View>
@@ -1096,12 +1152,13 @@ export default function ChatScreen() {
         renderItem={renderMessageItem}
         contentContainerStyle={[styles.messagesContainer, { paddingBottom: 16 }]}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
         onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: false })}
       />
 
       {/* Composer & Safe Keyboard Layout */}
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}
       >
         {/* Verification Required Notice */}
@@ -1136,22 +1193,24 @@ export default function ChatScreen() {
           </View>
         )}
 
-        <View style={[styles.composerContainer, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+        <View style={[styles.composerContainer, { paddingBottom: Math.max(insets.bottom, 10) + 4 }]}>
           <View style={styles.composerPill}>
             {/* Travel Objects Sharing Button (+) */}
             <TouchableOpacity
               style={styles.attachBtn}
               activeOpacity={0.8}
               onPress={handleOpenSharePicker}
+              accessibilityRole="button"
+              accessibilityLabel="Share travel cards"
             >
-              <Ionicons name="add" size={20} color="#4A5568" />
+              <Ionicons name="add" size={22} color="#0A84FF" />
             </TouchableOpacity>
 
             {/* Multiline Text Input */}
             <TextInput
               style={styles.inputField}
               placeholder="Message..."
-              placeholderTextColor="#8F9CAE"
+              placeholderTextColor="#94A3B8"
               multiline
               value={inputText}
               onChangeText={handleTextChange}
@@ -1162,47 +1221,35 @@ export default function ChatScreen() {
               <TouchableOpacity
                 style={styles.composerIconBtn}
                 activeOpacity={0.7}
-                onPress={() => {
-                  setInputText((prev) => (prev ? `${prev} 😊` : '😊'));
-                }}
-              >
-                <Ionicons name="happy-outline" size={21} color="#606F7B" />
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.composerIconBtn}
-                activeOpacity={0.7}
-                onPress={handlePickDirectImage}
-              >
-                <Ionicons name="image-outline" size={21} color="#606F7B" />
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.composerIconBtn}
-                activeOpacity={0.7}
                 onPress={() => setLocationChoiceModalVisible(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Share location"
               >
-                <Ionicons name="location-outline" size={21} color="#606F7B" />
+                <Ionicons name="location-outline" size={20} color="#64748B" />
               </TouchableOpacity>
 
-              <TouchableOpacity
-                style={styles.composerIconBtn}
-                activeOpacity={0.7}
-                onPress={() => {
-                  Alert.alert('Voice Note', 'Voice messaging is coming in an upcoming release.');
-                }}
-              >
-                <Ionicons name="mic-outline" size={21} color="#606F7B" />
-              </TouchableOpacity>
-
-              {/* Send Button if text exists */}
-              {Boolean(inputText.trim()) && (
+              {/* Send Button if text exists, otherwise Mic */}
+              {Boolean(inputText.trim()) ? (
                 <TouchableOpacity
                   style={styles.sendBtn}
                   activeOpacity={0.8}
                   onPress={handleSend}
+                  accessibilityRole="button"
+                  accessibilityLabel="Send message"
                 >
-                  <Ionicons name="arrow-up" size={16} color="#FFFFFF" />
+                  <Ionicons name="arrow-up" size={17} color="#FFFFFF" />
+                </TouchableOpacity>
+              ) : (
+                <TouchableOpacity
+                  style={styles.composerIconBtn}
+                  activeOpacity={0.7}
+                  onPress={() => {
+                    setFeatureNotice({ visible: true, type: 'voice_note' });
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Voice note"
+                >
+                  <Ionicons name="mic-outline" size={20} color="#64748B" />
                 </TouchableOpacity>
               )}
             </View>
@@ -1415,6 +1462,13 @@ export default function ChatScreen() {
           )}
         </View>
       </Modal>
+
+      {/* Branded Feature Notice (Voice Note, Voice Call, Video Call) */}
+      <FeatureNoticeModal
+        visible={Boolean(featureNotice?.visible)}
+        type={featureNotice?.type || 'voice_note'}
+        onClose={() => setFeatureNotice(null)}
+      />
     </View>
   );
 }
@@ -1422,6 +1476,7 @@ export default function ChatScreen() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
+    backgroundColor: '#F4F8FC',
   },
   header: {
     flexDirection: 'row',
@@ -1429,11 +1484,22 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 16,
     paddingBottom: 12,
-    backgroundColor: 'rgba(255, 255, 255, 0.88)',
+    backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(10, 132, 255, 0.08)',
+    borderBottomColor: '#E2E8F0',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 3,
+    elevation: 2,
   },
   headerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    gap: 10,
+  },
+  headerProfileTouch: {
     flexDirection: 'row',
     alignItems: 'center',
     flex: 1,
@@ -1443,7 +1509,7 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#F0F4F8',
+    backgroundColor: '#F1F5F9',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1451,17 +1517,32 @@ const styles = StyleSheet.create({
     flex: 1,
     marginLeft: 2,
   },
+  headerNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
   headerName: {
     fontSize: 16,
     fontWeight: '700',
-    color: '#1A2B42',
+    color: '#0F172A',
     letterSpacing: -0.2,
+  },
+  onlineStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 2,
+    gap: 5,
+  },
+  onlineDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: '#10B981',
   },
   headerSubtitle: {
     fontSize: 12,
     color: '#0A84FF',
-    fontWeight: '500',
-    marginTop: 1,
+    fontWeight: '600',
   },
   headerRight: {
     flexDirection: 'row',
@@ -1472,7 +1553,7 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#F0F4F8',
+    backgroundColor: '#F1F5F9',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1482,18 +1563,23 @@ const styles = StyleSheet.create({
   },
   daySeparator: {
     alignSelf: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.85)',
+    backgroundColor: '#FFFFFF',
     paddingHorizontal: 14,
     paddingVertical: 5,
     borderRadius: 14,
     marginVertical: 12,
     borderWidth: 1,
-    borderColor: 'rgba(10, 132, 255, 0.1)',
+    borderColor: '#E2E8F0',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 2,
+    elevation: 1,
   },
   daySeparatorText: {
     fontSize: 11,
     fontWeight: '600',
-    color: '#606F7B',
+    color: '#64748B',
   },
   systemMessageWrapper: {
     marginVertical: 6,
@@ -1502,20 +1588,28 @@ const styles = StyleSheet.create({
   systemBubble: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.85)',
+    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: 'rgba(10, 132, 255, 0.12)',
+    borderColor: '#E2E8F0',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 12,
   },
   systemText: {
     fontSize: 11,
-    color: '#4A5568',
+    color: '#64748B',
     fontWeight: '500',
   },
   messageRowWrapper: {
-    marginVertical: 4,
+    marginVertical: 2,
+  },
+  consecutiveRowWrapper: {
+    marginTop: 2,
+    marginBottom: 2,
+  },
+  initialRowWrapper: {
+    marginTop: 10,
+    marginBottom: 2,
   },
   messageRow: {
     flexDirection: 'row',
@@ -1534,10 +1628,15 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     marginBottom: 4,
   },
+  senderAvatarPlaceholder: {
+    width: 28,
+    height: 28,
+    marginBottom: 4,
+  },
   senderNameLabel: {
     fontSize: 11,
-    fontWeight: '600',
-    color: '#606F7B',
+    fontWeight: '700',
+    color: '#0A84FF',
     marginBottom: 3,
     marginLeft: 4,
   },
@@ -1547,21 +1646,21 @@ const styles = StyleSheet.create({
     borderRadius: 18,
   },
   myBubble: {
-    backgroundColor: '#156AD4',
+    backgroundColor: '#0A84FF',
     borderBottomRightRadius: 4,
     shadowColor: '#0A84FF',
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.15,
+    shadowOpacity: 0.2,
     shadowRadius: 6,
     elevation: 2,
   },
   theirBubble: {
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: 'rgba(10, 132, 255, 0.08)',
+    borderColor: '#E2E8F0',
     borderBottomLeftRadius: 4,
     shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 2 },
+    shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.05,
     shadowRadius: 4,
     elevation: 1,
@@ -1574,7 +1673,7 @@ const styles = StyleSheet.create({
   },
   theirMessageText: {
     fontSize: 14.5,
-    color: '#1A2B42',
+    color: '#0F172A',
     lineHeight: 20,
     fontWeight: '400',
   },
@@ -1586,12 +1685,12 @@ const styles = StyleSheet.create({
   },
   myTimeText: {
     fontSize: 10,
-    color: 'rgba(255, 255, 255, 0.75)',
+    color: 'rgba(255, 255, 255, 0.85)',
     fontWeight: '500',
   },
   theirTimeText: {
     fontSize: 10,
-    color: '#8F9CAE',
+    color: '#94A3B8',
     fontWeight: '500',
   },
   replyExcerptBox: {
@@ -1603,10 +1702,10 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   replyExcerptMine: {
-    backgroundColor: 'rgba(255, 255, 255, 0.15)',
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
   },
   replyExcerptTheir: {
-    backgroundColor: '#F0F4F8',
+    backgroundColor: '#F1F5F9',
   },
   replyExcerptBar: {
     width: 3,
@@ -1617,11 +1716,11 @@ const styles = StyleSheet.create({
   replyExcerptSender: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#1A2B42',
+    color: '#0F172A',
   },
   replyExcerptContent: {
     fontSize: 11,
-    color: '#606F7B',
+    color: '#64748B',
   },
   imageAttachmentBox: {
     width: 250,
@@ -1639,7 +1738,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 10,
     right: 10,
-    backgroundColor: 'rgba(0, 0, 0, 0.45)',
+    backgroundColor: 'rgba(15, 23, 42, 0.65)',
     width: 32,
     height: 32,
     borderRadius: 16,
@@ -1648,7 +1747,7 @@ const styles = StyleSheet.create({
   },
   viewerBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15, 16, 15, 0.96)',
+    backgroundColor: 'rgba(0, 0, 0, 0.95)',
     justifyContent: 'space-between',
   },
   viewerHeader: {
@@ -1658,15 +1757,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingBottom: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: 'rgba(250, 248, 243, 0.1)',
+    borderBottomColor: 'rgba(255, 255, 255, 0.15)',
   },
   viewerSender: {
-    color: '#FAF8F3',
+    color: '#FFFFFF',
     fontSize: 15,
     fontWeight: '700',
   },
   viewerTime: {
-    color: '#A19E95',
+    color: '#94A3B8',
     fontSize: 12,
     marginTop: 2,
   },
@@ -1674,7 +1773,7 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: 'rgba(255, 255, 255, 0.15)',
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1692,10 +1791,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingTop: 12,
     alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+    backgroundColor: 'rgba(0, 0, 0, 0.75)',
   },
   viewerCaptionText: {
-    color: '#FAF8F3',
+    color: '#FFFFFF',
     fontSize: 14,
     textAlign: 'center',
     lineHeight: 20,
@@ -1711,7 +1810,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: 'rgba(10, 132, 255, 0.15)',
+    borderColor: '#E2E8F0',
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 10,
@@ -1719,7 +1818,7 @@ const styles = StyleSheet.create({
   },
   reactionPillActive: {
     borderColor: '#0A84FF',
-    backgroundColor: '#EDF5FF',
+    backgroundColor: '#EFF6FF',
   },
   reactionPillEmoji: {
     fontSize: 12,
@@ -1727,7 +1826,7 @@ const styles = StyleSheet.create({
   reactionPillCount: {
     fontSize: 10,
     fontWeight: '600',
-    color: '#606F7B',
+    color: '#64748B',
   },
   reactionPillCountActive: {
     color: '#0A84FF',
@@ -1740,7 +1839,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(10, 132, 255, 0.1)',
+    borderTopColor: '#E2E8F0',
   },
   replyPreviewIndicator: {
     width: 3,
@@ -1752,40 +1851,39 @@ const styles = StyleSheet.create({
   replyPreviewName: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#1A2B42',
+    color: '#0F172A',
   },
   replyPreviewText: {
     fontSize: 11,
-    color: '#606F7B',
+    color: '#64748B',
   },
   replyDismissBtn: {
     padding: 4,
   },
   composerContainer: {
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     paddingTop: 8,
-    backgroundColor: 'transparent',
+    backgroundColor: '#FFFFFF',
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
   },
   composerPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 28,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 24,
+    paddingHorizontal: 6,
+    paddingVertical: 4,
     borderWidth: 1,
-    borderColor: 'rgba(10, 132, 255, 0.12)',
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.08,
-    shadowRadius: 8,
-    elevation: 3,
+    borderColor: '#E2E8F0',
   },
   attachBtn: {
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#F0F4F8',
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
     alignItems: 'center',
     justifyContent: 'center',
   },

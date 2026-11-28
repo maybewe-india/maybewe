@@ -55,6 +55,8 @@ import PlaceDetailModal from '../../components/PlaceDetailModal.jsx';
 import AddToTripModal from '../../components/AddToTripModal.jsx';
 import NotificationCenterModal from '../../components/NotificationCenterModal.jsx';
 import PrivacySettingsModal from '../../components/PrivacySettingsModal.jsx';
+import ProfileView from '../../components/ProfileView.jsx';
+import { computeTravelerStats } from '../../lib/profileStats.js';
 import { resolveStateForCity } from '../../lib/locationService.js';
 
 const { width: SCREEN_W } = Dimensions.get('window');
@@ -224,6 +226,8 @@ export default function ProfileScreen() {
   const [addToTripPlace, setAddToTripPlace] = useState(null);
   const [notifModalVisible, setNotifModalVisible] = useState(false);
   const [privacyModalVisible, setPrivacyModalVisible] = useState(false);
+  const [menuModalVisible, setMenuModalVisible] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   // 1. Load real authenticated profile data
   const loadProfileData = useCallback(async () => {
@@ -679,540 +683,92 @@ export default function ProfileScreen() {
     );
   };
 
+  const travelerStats = computeTravelerStats(userTrips);
+
+  const handleRefreshProfile = async () => {
+    setRefreshing(true);
+    await loadProfileData();
+    setRefreshing(false);
+  };
+
+  const handleShareOwnProfile = async () => {
+    setMenuModalVisible(false);
+    try {
+      const slug = profile?.username || currentUserId || 'traveler';
+      await Share.share({
+        title: (profile?.name || 'Traveler') + ' on MaybeWe',
+        message: 'Connect with me on MaybeWe: https://maybewe.app/u/' + slug,
+      });
+    } catch {}
+  };
+
   return (
     <View style={styles.root}>
-      {/* Upper Atmospheric Himalayan Scenic Mountain Gradient Background */}
-      <View style={[styles.heroContainer, { height: insets.top + 280 }]}>
-        <ImageBackground
-          source={HERO_IMAGE}
-          style={StyleSheet.absoluteFillObject}
-          imageStyle={styles.heroImage}
-          resizeMode="cover"
-        >
-          <LinearGradient
-            colors={[
-              'rgba(238, 246, 255, 0.20)',
-              'rgba(238, 246, 255, 0.55)',
-              'rgba(238, 246, 255, 0.92)',
-              '#F4F8FC',
-            ]}
-            locations={[0, 0.35, 0.75, 1]}
-            style={StyleSheet.absoluteFillObject}
-          />
-        </ImageBackground>
-      </View>
+      <ProfileView
+        profileData={profile}
+        isOwnProfile={true}
+        loading={false}
+        refreshing={refreshing}
+        onRefresh={handleRefreshProfile}
+        showBackButton={typeof router.canGoBack === 'function' && router.canGoBack()}
+        onBack={() => router.back()}
+        onOpenMenu={() => setMenuModalVisible(true)}
+        matchPercentage={null}
+        postsCount={uniqueUserPosts.length}
+        followersCount={socialStats.followersCount}
+        followingCount={socialStats.followingCount}
+        stats={travelerStats}
+        userPosts={uniqueUserPosts}
+        privacySettings={privacySettings}
+        onEditProfile={openEditModal}
+        onPressFollowers={() => handleOpenFollowModal('followers')}
+        onPressFollowing={() => handleOpenFollowModal('following')}
+        onPressPost={(post) => setSelectedViewerPost(post)}
+        onPressTrip={(trip) => router.push('/trips/' + trip.id)}
+        bottomPadding={96}
+      />
 
-      {/* Top Header Bar: MaybeWe Branding centered, Notifications on right, Settings next */}
-      <View style={[styles.headerBar, { paddingTop: insets.top + 8 }]}>
-        <View style={styles.headerLeftSpacer} />
-
-        {/* Centered MaybeWe Logo */}
-        <Image
-          source={MAYBEWE_LOGO_CHARCOAL}
-          style={styles.headerLogo}
-          resizeMode="contain"
-        />
-
-        {/* Right Action Icons: Notification bell & Settings gear */}
-        <View style={styles.headerRightActions}>
-          <TouchableOpacity
-            onPress={() => setNotifModalVisible(true)}
-            style={styles.headerIconBtn}
-            activeOpacity={0.8}
-            accessibilityLabel="Notifications"
-          >
-            <Ionicons name="notifications-outline" size={20} color="#0A84FF" />
-            {unreadNotifCount > 0 && (
-              <View style={styles.notifBadgeDot} />
-            )}
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            onPress={() => router.push('/settings')}
-            style={styles.headerIconBtn}
-            activeOpacity={0.8}
-            accessibilityLabel="Settings"
-          >
-            <Ionicons name="settings-outline" size={20} color="#0A84FF" />
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      <ScrollView
-        contentContainerStyle={[
-          styles.scrollBody,
-          { paddingBottom: Math.max(insets.bottom, 24) + 120 },
-        ]}
-        showsVerticalScrollIndicator={false}
+      {/* Profile Actions Menu Modal */}
+      <Modal
+        visible={menuModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMenuModalVisible(false)}
       >
-        {/* Profile Card Header matching Reference Image */}
-        <View style={styles.profileHeroSection}>
-          {/* Avatar with tap-to-change photo and camera edit badge */}
-          <TouchableOpacity
-            style={styles.avatarContainer}
-            onPress={handlePickAvatarFromLibrary}
-            activeOpacity={0.85}
-            accessibilityLabel="Change profile photo"
-          >
-            <View style={styles.avatarRing}>
-              {currentAvatar ? (
-                <Image source={{ uri: currentAvatar }} style={styles.avatarImage} />
-              ) : (
-                <View style={styles.avatarInitialsBox}>
-                  <Text style={styles.avatarInitialsText}>
-                    {displayName.charAt(0).toUpperCase()}
-                  </Text>
-                </View>
-              )}
-            </View>
-
-            {/* Blue Verification Checkmark on bottom right of avatar */}
-            {isVerified && (
-              <View style={styles.verifiedAvatarBadge}>
-                <Ionicons name="checkmark" size={15} color="#FFFFFF" />
-              </View>
-            )}
-          </TouchableOpacity>
-
-          {/* User Name & Age */}
-          <Text style={styles.userNameText}>
-            {displayName}
-            {displayAge ? `, ${displayAge}` : ''}
-          </Text>
-
-          {/* Authentic Username */}
-          <Text style={styles.userHandleText}>
-            {profile?.username ? `@${profile.username.replace(/^@/, '')}` : `@${(profile?.name || 'traveler').toLowerCase().replace(/\s+/g, '_')}`}
-          </Text>
-
-          {/* Location */}
-          {displayLocation ? (
-            <View style={styles.locationRow}>
-              <Ionicons name="location-outline" size={14} color="#5A6E85" style={{ marginRight: 4 }} />
-              <Text style={styles.locationText}>{displayLocation}</Text>
-            </View>
-          ) : isLocationPrivate ? (
-            <View style={styles.locationRow}>
-              <Ionicons name="eye-off-outline" size={13} color="#8A99AD" style={{ marginRight: 4 }} />
-              <Text style={[styles.locationText, { color: '#8A99AD' }]}>Location hidden</Text>
-            </View>
-          ) : null}
-
-          {/* Badges Pill Row: Trust Score + Verified Explorer */}
-          <View style={styles.badgesRow}>
-            {hasGenuineTrustScore && (
-              <View style={styles.badgePill}>
-                <Ionicons name="star" size={13} color="#F59E0B" style={{ marginRight: 5 }} />
-                <Text style={styles.badgePillBold}>{trustScoreFormatted}</Text>
-                <Text style={styles.badgePillLabel}> Trust Score</Text>
-              </View>
-            )}
-
-            {hasGenuineTrustScore && isVerified && (
-              <View style={styles.badgeDivider} />
-            )}
-
-            {isVerified && (
-              <View style={styles.badgePill}>
-                <Ionicons name="shield-checkmark" size={14} color="#0A84FF" style={{ marginRight: 5 }} />
-                <Text style={styles.badgePillVerified}>Verified Explorer</Text>
-              </View>
-            )}
+        <TouchableOpacity
+          style={{ flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.45)', justifyContent: 'flex-end' }}
+          activeOpacity={1}
+          onPress={() => setMenuModalVisible(false)}
+        >
+          <View style={{ backgroundColor: '#FFFFFF', borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 20, paddingBottom: Math.max(insets.bottom, 20) + 8, gap: 6 }}>
+            <Text style={{ fontFamily: FONTS.bold, fontSize: 16, color: '#0F172A', marginBottom: 8 }}>Profile Options</Text>
+            <TouchableOpacity style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 }} onPress={() => { setMenuModalVisible(false); openEditModal(); }}>
+              <Ionicons name="create-outline" size={20} color="#0A84FF" />
+              <Text style={{ fontFamily: FONTS.medium, fontSize: 15, color: '#0F172A' }}>Edit Profile</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 }} onPress={() => { setMenuModalVisible(false); setCreatePostMode('post'); setCreatePostVisible(true); }}>
+              <Ionicons name="add-circle-outline" size={20} color="#0A84FF" />
+              <Text style={{ fontFamily: FONTS.medium, fontSize: 15, color: '#0F172A' }}>Create Post</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 }} onPress={() => { setMenuModalVisible(false); setNotifModalVisible(true); }}>
+              <Ionicons name="notifications-outline" size={20} color="#0A84FF" />
+              <Text style={{ fontFamily: FONTS.medium, fontSize: 15, color: '#0F172A' }}>Notifications {unreadNotifCount > 0 ? '(' + unreadNotifCount + ')' : ''}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 }} onPress={() => { setMenuModalVisible(false); setPrivacyModalVisible(true); }}>
+              <Ionicons name="shield-checkmark-outline" size={20} color="#0A84FF" />
+              <Text style={{ fontFamily: FONTS.medium, fontSize: 15, color: '#0F172A' }}>Privacy Settings</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 }} onPress={() => { setMenuModalVisible(false); router.push('/settings'); }}>
+              <Ionicons name="settings-outline" size={20} color="#0A84FF" />
+              <Text style={{ fontFamily: FONTS.medium, fontSize: 15, color: '#0F172A' }}>Account Settings</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 }} onPress={handleShareOwnProfile}>
+              <Ionicons name="share-outline" size={20} color="#0A84FF" />
+              <Text style={{ fontFamily: FONTS.medium, fontSize: 15, color: '#0F172A' }}>Share Profile</Text>
+            </TouchableOpacity>
           </View>
-        </View>
-
-        {/* 4 Statistics: Posts | Followers | Following | Trips */}
-        <View style={styles.statsCard}>
-          <TouchableOpacity
-            style={styles.statCol}
-            activeOpacity={0.7}
-            onPress={() => setProfileTab('posts')}
-          >
-            <Text style={styles.statVal}>{uniqueUserPosts.length}</Text>
-            <Text style={styles.statLbl}>Posts</Text>
-          </TouchableOpacity>
-
-          <View style={styles.statDivider} />
-
-          <TouchableOpacity
-            style={styles.statCol}
-            activeOpacity={0.7}
-            onPress={() => handleOpenFollowModal('followers')}
-          >
-            <Text style={styles.statVal}>
-              {socialStatsLoading ? '…' : socialStats.followersCount}
-            </Text>
-            <Text style={styles.statLbl}>Followers</Text>
-          </TouchableOpacity>
-
-          <View style={styles.statDivider} />
-
-          <TouchableOpacity
-            style={styles.statCol}
-            activeOpacity={0.7}
-            onPress={() => handleOpenFollowModal('following')}
-          >
-            <Text style={styles.statVal}>
-              {socialStatsLoading ? '…' : socialStats.followingCount}
-            </Text>
-            <Text style={styles.statLbl}>Following</Text>
-          </TouchableOpacity>
-
-          <View style={styles.statDivider} />
-
-          <TouchableOpacity
-            style={styles.statCol}
-            activeOpacity={0.7}
-            onPress={() => setProfileTab('trips')}
-          >
-            <Text style={styles.statVal}>{userTrips.length}</Text>
-            <Text style={styles.statLbl}>Trips</Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Action Buttons: [Share Profile] (Blue) and [Edit Profile] (White) */}
-        <View style={styles.actionButtonsRow}>
-          <TouchableOpacity
-            style={styles.shareProfileBtn}
-            activeOpacity={0.85}
-            onPress={handleShareProfile}
-          >
-            <Ionicons name="share-social-outline" size={17} color="#FFFFFF" style={{ marginRight: 8 }} />
-            <Text style={styles.shareProfileBtnText}>Share Profile</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.editProfileBtn}
-            activeOpacity={0.8}
-            onPress={openEditModal}
-          >
-            <Ionicons name="pencil-outline" size={16} color="#1A2B42" style={{ marginRight: 7 }} />
-            <Text style={styles.editProfileBtnText}>Edit Profile</Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Profile Tabs Navigation: Stories | Trips | Saved | Posts | About */}
-        <View style={styles.tabsNavContainer}>
-          {[
-            { id: 'stories', label: 'Stories', icon: 'image-outline', activeIcon: 'image' },
-            { id: 'trips', label: 'Trips', icon: 'briefcase-outline', activeIcon: 'briefcase' },
-            { id: 'saved', label: 'Saved', icon: 'bookmark-outline', activeIcon: 'bookmark' },
-            { id: 'posts', label: 'Posts', icon: 'grid-outline', activeIcon: 'grid' },
-            { id: 'about', label: 'About', icon: 'person-outline', activeIcon: 'person' },
-          ].map((tab) => {
-            const isActive = profileTab === tab.id;
-            return (
-              <TouchableOpacity
-                key={tab.id}
-                style={[styles.tabNavItem, isActive && styles.tabNavItemActive]}
-                onPress={() => setProfileTab(tab.id)}
-                activeOpacity={0.8}
-              >
-                <Ionicons
-                  name={isActive ? tab.activeIcon : tab.icon}
-                  size={19}
-                  color={isActive ? '#0A84FF' : '#7A8B9E'}
-                  style={{ marginBottom: 4 }}
-                />
-                <Text style={[styles.tabNavLabel, isActive && styles.tabNavLabelActive]}>
-                  {tab.label}
-                </Text>
-                {isActive && <View style={styles.activeTabIndicator} />}
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-
-        {/* TAB CONTENT */}
-
-        {/* 1. STORIES TAB */}
-        {profileTab === 'stories' && (
-          <View style={styles.tabContentSection}>
-            <View style={styles.storiesGrid}>
-              {/* Add Story Tile (matching the reference Image 1 left tile) */}
-              <TouchableOpacity
-                style={styles.addStoryTile}
-                activeOpacity={0.8}
-                onPress={() => {
-                  setCreatePostMode('story');
-                  setCreatePostVisible(true);
-                }}
-              >
-                <View style={styles.addStoryPlusCircle}>
-                  <Ionicons name="add" size={24} color="#0A84FF" />
-                </View>
-                <Text style={styles.addStoryText}>Add Story</Text>
-              </TouchableOpacity>
-
-              {/* Real Story Tiles */}
-              {uniqueUserStories.map((story) => {
-                const media = Array.isArray(story.media) && story.media.length > 0 ? story.media[0] : null;
-                const imgUri = media?.url || media?.media_url || story.media_url || story.image_url;
-                if (!imgUri) return null;
-
-                return (
-                  <TouchableOpacity
-                    key={story.id}
-                    style={styles.storyTile}
-                    activeOpacity={0.85}
-                    onPress={() => setSelectedPost(story)}
-                  >
-                    <Image source={{ uri: imgUri }} style={styles.storyTileImg} resizeMode="cover" />
-                    <LinearGradient
-                      colors={['transparent', 'rgba(15, 23, 42, 0.45)']}
-                      style={StyleSheet.absoluteFillObject}
-                    />
-                    {story.destination ? (
-                      <View style={styles.storyTileOverlay}>
-                        <Text style={styles.storyTileDest} numberOfLines={1}>
-                          {story.destination}
-                        </Text>
-                      </View>
-                    ) : null}
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-
-            {uniqueUserStories.length === 0 && (
-              <View style={styles.emptyStoriesNote}>
-                <Text style={styles.emptyStoriesNoteText}>
-                  Your stories will appear here for companions to discover your journey.
-                </Text>
-              </View>
-            )}
-          </View>
-        )}
-
-        {/* 2. TRIPS TAB */}
-        {profileTab === 'trips' && (
-          <View style={styles.tabContentSection}>
-            {userTrips.length > 0 ? (
-              userTrips.map((trip) => (
-                <View key={trip.id} style={styles.tripCard}>
-                  <View style={styles.tripCardHeader}>
-                    <View style={{ flex: 1, marginRight: 8 }}>
-                      <Text style={styles.tripTitle} numberOfLines={1}>
-                        {trip.title || trip.destination}
-                      </Text>
-                      <Text style={styles.tripDateSub} numberOfLines={1}>
-                        📍 {trip.destination} • 📅 {trip.date_from || trip.start_date || 'Upcoming'}
-                      </Text>
-                    </View>
-                    <View style={styles.tripBadge}>
-                      <Text style={styles.tripBadgeText}>
-                        {trip.travel_style?.toUpperCase() || 'BALANCED'}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View style={styles.tripCardFooter}>
-                    <Text style={styles.tripDaysInfo}>
-                      {trip.days?.length || 3} Days Planned
-                    </Text>
-                    <TouchableOpacity
-                      style={styles.tripNavBtn}
-                      onPress={() => router.push('/(tabs)/trips')}
-                    >
-                      <Text style={styles.tripNavBtnText}>View Itinerary →</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              ))
-            ) : (
-              <View style={styles.emptyTabCard}>
-                <Ionicons name="compass-outline" size={38} color="#94A3B8" style={{ marginBottom: 10 }} />
-                <Text style={styles.emptyTabTitle}>No Trips Planned Yet</Text>
-                <Text style={styles.emptyTabSub}>
-                  Create an itinerary with our intelligent planner to connect with travelers heading your way.
-                </Text>
-                <TouchableOpacity
-                  style={styles.emptyActionBtn}
-                  onPress={() => router.push('/(tabs)/trips')}
-                >
-                  <Text style={styles.emptyActionBtnText}>Plan a Trip</Text>
-                </TouchableOpacity>
-              </View>
-            )}
-          </View>
-        )}
-
-        {/* 3. SAVED TAB */}
-        {profileTab === 'saved' && (
-          <View style={styles.tabContentSection}>
-            {savedPlacesList.length > 0 || savedPosts.length > 0 ? (
-              <>
-                {savedPlacesList.map((place) => (
-                  <TouchableOpacity
-                    key={place.id}
-                    style={styles.savedPlaceRow}
-                    activeOpacity={0.8}
-                    onPress={() => setSelectedPlace(place)}
-                  >
-                    <Image source={{ uri: place.image_url }} style={styles.savedPlaceImg} resizeMode="cover" />
-                    <View style={styles.savedPlaceInfo}>
-                      <Text style={styles.savedPlaceName} numberOfLines={1}>{place.title}</Text>
-                      <Text style={styles.savedPlaceSub} numberOfLines={1}>
-                        {place.destination} • {place.category}
-                      </Text>
-                    </View>
-                    <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
-                  </TouchableOpacity>
-                ))}
-              </>
-            ) : (
-              <View style={styles.emptyTabCard}>
-                <Ionicons name="bookmark-outline" size={38} color="#94A3B8" style={{ marginBottom: 10 }} />
-                <Text style={styles.emptyTabTitle}>No Saved Items</Text>
-                <Text style={styles.emptyTabSub}>
-                  Bookmark inspirational spots and cafés as you explore MaybeWe to revisit them anytime.
-                </Text>
-              </View>
-            )}
-          </View>
-        )}
-
-        {/* 4. POSTS TAB */}
-        {profileTab === 'posts' && (
-          <View style={styles.tabContentSection}>
-            {uniqueUserPosts.length > 0 ? (
-              <View>
-                {/* Posts Tab Header: Title, Subtitle & Create Post Action */}
-                <View style={styles.postsHeaderRow}>
-                  <View style={styles.postsHeaderLeft}>
-                    <Text style={styles.postsSectionTitle}>Travel Moments</Text>
-                    <Text style={styles.postsSectionSubtitle}>My journeys, experiences and memories 💙</Text>
-                  </View>
-                  <TouchableOpacity
-                    style={styles.newPostHeaderBtn}
-                    activeOpacity={0.8}
-                    onPress={() => {
-                      setCreatePostMode('post');
-                      setCreatePostVisible(true);
-                    }}
-                  >
-                    <Ionicons name="add" size={17} color="#0A84FF" style={{ marginRight: 4 }} />
-                    <Text style={styles.newPostHeaderBtnText}>Create Post</Text>
-                  </TouchableOpacity>
-                </View>
-
-                {/* Dynamic Travel Moments 2-Column Masonry Grid */}
-                <View style={styles.masonryTwoColContainer}>
-                  <View style={[styles.masonryColumn, { width: colWidth }]}>
-                    {leftCol.map(renderMasonryCard)}
-                  </View>
-                  <View style={[styles.masonryColumn, { width: colWidth }]}>
-                    {rightCol.map(renderMasonryCard)}
-                  </View>
-                </View>
-              </View>
-            ) : (
-              <View style={styles.emptyPostsCard}>
-                <View style={styles.emptyPostsIconCircle}>
-                  <Ionicons name="images-outline" size={32} color="#0A84FF" />
-                </View>
-                <Text style={styles.emptyPostsTitle}>No Travel Posts Yet</Text>
-                <Text style={styles.emptyPostsSub}>
-                  Share photos and moments from your trips with the explorer community.
-                </Text>
-                <TouchableOpacity
-                  style={styles.emptyCreatePostBtn}
-                  activeOpacity={0.85}
-                  onPress={() => {
-                    setCreatePostMode('post');
-                    setCreatePostVisible(true);
-                  }}
-                >
-                  <Ionicons name="add-circle-outline" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
-                  <Text style={styles.emptyCreatePostBtnText}>Create Post</Text>
-                </TouchableOpacity>
-              </View>
-            )}
-          </View>
-        )}
-
-        {/* 5. ABOUT TAB matching Image 2 */}
-        {profileTab === 'about' && (
-          <View style={styles.tabContentSection}>
-            <View style={styles.aboutCard}>
-              {/* About Me Headline */}
-              <Text style={styles.aboutCardTitle}>About Me</Text>
-              <Text style={styles.aboutBioText}>
-                {profile?.bio ||
-                  'Traveler, trekker and café hopper. Always up for new places, great people and spontaneous hangouts. 🏔️'}
-              </Text>
-
-              {/* Location Row */}
-              {displayLocation ? (
-                <View style={styles.aboutDetailRow}>
-                  <View style={styles.aboutDetailIconWrap}>
-                    <Ionicons name="location-outline" size={18} color="#0A84FF" />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.aboutDetailLabel}>Lives in</Text>
-                    <Text style={styles.aboutDetailVal}>{displayLocation}</Text>
-                  </View>
-                </View>
-              ) : isLocationPrivate ? (
-                <View style={styles.aboutDetailRow}>
-                  <View style={styles.aboutDetailIconWrap}>
-                    <Ionicons name="eye-off-outline" size={18} color="#8A99AD" />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.aboutDetailLabel}>Lives in</Text>
-                    <Text style={[styles.aboutDetailVal, { color: '#8A99AD' }]}>Location is kept private</Text>
-                  </View>
-                </View>
-              ) : null}
-
-              {/* Travel Style Row */}
-              <View style={styles.aboutDetailRow}>
-                <View style={styles.aboutDetailIconWrap}>
-                  <Ionicons name="briefcase-outline" size={18} color="#0A84FF" />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.aboutDetailLabel}>Travel Style</Text>
-                  <Text style={styles.aboutDetailVal}>
-                    {Array.isArray(profile?.travel_styles) && profile.travel_styles.length > 0
-                      ? profile.travel_styles.join(' • ')
-                      : 'Backpacking • Trekking • Offbeat • Cafés'}
-                  </Text>
-                </View>
-              </View>
-
-              {/* Travel Interests Cloud */}
-              <View style={styles.aboutDetailRowNoBorder}>
-                <View style={styles.aboutDetailIconWrap}>
-                  <Ionicons name="trail-sign-outline" size={18} color="#0A84FF" />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.aboutDetailLabel}>Travel Interests</Text>
-                  <View style={styles.interestPillsRow}>
-                    {['Mountains', 'Road Trips', 'Hiking', 'Photography'].map((interest) => (
-                      <View key={interest} style={styles.interestPill}>
-                        <Text style={styles.interestPillText}>{interest}</Text>
-                      </View>
-                    ))}
-                  </View>
-                </View>
-              </View>
-
-              {/* Member Since Row */}
-              {memberSince && (
-                <View style={[styles.aboutDetailRow, { borderTopWidth: 1, borderTopColor: '#F1F5F9' }]}>
-                  <View style={styles.aboutDetailIconWrap}>
-                    <Ionicons name="calendar-outline" size={18} color="#0A84FF" />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.aboutDetailLabel}>Member Since</Text>
-                    <Text style={styles.aboutDetailVal}>{memberSince}</Text>
-                  </View>
-                </View>
-              )}
-            </View>
-          </View>
-        )}
-      </ScrollView>
+        </TouchableOpacity>
+      </Modal>
 
       {/* Edit Profile Modal matching Image 5 */}
       <Modal

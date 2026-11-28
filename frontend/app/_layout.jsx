@@ -1,17 +1,11 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Stack, useRouter, useSegments, useGlobalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { StyleSheet, Platform, View, Text, TouchableOpacity } from 'react-native';
-import {
-  useFonts,
-  Manrope_400Regular,
-  Manrope_500Medium,
-  Manrope_600SemiBold,
-  Manrope_700Bold,
-  Manrope_800ExtraBold,
-} from '@expo-google-fonts/manrope';
+import { StyleSheet, Platform, View, Text, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { useFonts } from 'expo-font';
+import { Asset } from 'expo-asset';
 import { AuthProvider, useAuth } from '../lib/authContext';
 import { ThemeProvider, useTheme } from '../lib/themeContext';
 import { COLORS, FONTS } from '../lib/theme';
@@ -136,26 +130,65 @@ function ThemedAppContainer({ children }) {
   );
 }
 
+const FONT_ASSETS = {
+  ionicons: require('../assets/fonts/Ionicons.ttf'),
+  Ionicons: require('../assets/fonts/Ionicons.ttf'),
+  Manrope_400Regular: require('../assets/fonts/Manrope_400Regular.ttf'),
+  Manrope_500Medium: require('../assets/fonts/Manrope_500Medium.ttf'),
+  Manrope_600SemiBold: require('../assets/fonts/Manrope_600SemiBold.ttf'),
+  Manrope_700Bold: require('../assets/fonts/Manrope_700Bold.ttf'),
+  Manrope_800ExtraBold: require('../assets/fonts/Manrope_800ExtraBold.ttf'),
+};
+
 export default function RootLayout() {
-  const [fontsLoaded] = useFonts({
-    Manrope_400Regular,
-    Manrope_500Medium,
-    Manrope_600SemiBold,
-    Manrope_700Bold,
-    Manrope_800ExtraBold,
-  });
+  const [fontsLoaded, fontError] = useFonts(FONT_ASSETS);
+  const [fontWaitExpired, setFontWaitExpired] = useState(false);
+
+  useEffect(() => {
+    if (fontsLoaded || fontError) return;
+    const timer = setTimeout(() => setFontWaitExpired(true), 4000);
+    return () => clearTimeout(timer);
+  }, [fontsLoaded, fontError]);
 
   useEffect(() => {
     if (Platform.OS === 'web' && typeof document !== 'undefined') {
       document.title = 'MaybeWe — Solo Travel Matching';
 
-      const linkId = 'expo-google-font-manrope';
-      if (!document.getElementById(linkId)) {
-        const link = document.createElement('link');
-        link.id = linkId;
-        link.rel = 'stylesheet';
-        link.href = 'https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap';
-        document.head.appendChild(link);
+      // Register explicit local @font-face rules with weight ranges so:
+      // 1. Ionicons & Manrope load from first-party /assets/frontend/assets/fonts/ (never node_modules)
+      // 2. Specifying fontWeight alongside Manrope_700Bold never triggers faux double-bold
+      const fontStyleId = 'maybewe-local-font-faces';
+      if (!document.getElementById(fontStyleId)) {
+        try {
+          const resolveUri = (mod) => {
+            const asset = Asset.fromModule(mod);
+            return asset?.uri || '';
+          };
+          const ionUri = resolveUri(FONT_ASSETS.ionicons);
+          const m400 = resolveUri(FONT_ASSETS.Manrope_400Regular);
+          const m500 = resolveUri(FONT_ASSETS.Manrope_500Medium);
+          const m600 = resolveUri(FONT_ASSETS.Manrope_600SemiBold);
+          const m700 = resolveUri(FONT_ASSETS.Manrope_700Bold);
+          const m800 = resolveUri(FONT_ASSETS.Manrope_800ExtraBold);
+
+          const fontStyle = document.createElement('style');
+          fontStyle.id = fontStyleId;
+          fontStyle.innerHTML = `
+            ${ionUri ? `@font-face { font-family: 'ionicons'; src: url('${ionUri}') format('truetype'); font-display: block; }` : ''}
+            ${ionUri ? `@font-face { font-family: 'Ionicons'; src: url('${ionUri}') format('truetype'); font-display: block; }` : ''}
+            ${m400 ? `@font-face { font-family: 'Manrope_400Regular'; src: url('${m400}') format('truetype'); font-weight: 100 900; font-display: swap; }` : ''}
+            ${m500 ? `@font-face { font-family: 'Manrope_500Medium'; src: url('${m500}') format('truetype'); font-weight: 100 900; font-display: swap; }` : ''}
+            ${m600 ? `@font-face { font-family: 'Manrope_600SemiBold'; src: url('${m600}') format('truetype'); font-weight: 100 900; font-display: swap; }` : ''}
+            ${m700 ? `@font-face { font-family: 'Manrope_700Bold'; src: url('${m700}') format('truetype'); font-weight: 100 900; font-display: swap; }` : ''}
+            ${m800 ? `@font-face { font-family: 'Manrope_800ExtraBold'; src: url('${m800}') format('truetype'); font-weight: 100 900; font-display: swap; }` : ''}
+            ${m400 ? `@font-face { font-family: 'Manrope'; src: url('${m400}') format('truetype'); font-weight: 400; font-display: swap; }` : ''}
+            ${m500 ? `@font-face { font-family: 'Manrope'; src: url('${m500}') format('truetype'); font-weight: 500; font-display: swap; }` : ''}
+            ${m600 ? `@font-face { font-family: 'Manrope'; src: url('${m600}') format('truetype'); font-weight: 600; font-display: swap; }` : ''}
+            ${m700 ? `@font-face { font-family: 'Manrope'; src: url('${m700}') format('truetype'); font-weight: 700; font-display: swap; }` : ''}
+            ${m800 ? `@font-face { font-family: 'Manrope'; src: url('${m800}') format('truetype'); font-weight: 800; font-display: swap; }` : ''}
+          `;
+          document.head.appendChild(fontStyle);
+        } catch {}
       }
 
       const styleId = 'maybewe-global-style';
@@ -221,63 +254,18 @@ export default function RootLayout() {
           /* LAPTOP & DESKTOP RESPONSIVE CONTAINER (Screen width > 768px) */
           @media (min-width: 769px) {
             body {
-              display: flex !important;
-              align-items: center !important;
-              justify-content: center !important;
-              background: radial-gradient(circle at 50% 25%, #FBFAF7 0%, #F1EEE6 45%, #E5D8C8 100%) !important;
+              background-color: #F6FAFF !important;
               min-height: 100vh !important;
-              overflow: hidden !important;
+              overflow-x: hidden !important;
             }
             #root {
-              max-width: 480px !important;
               width: 100% !important;
-              height: 100vh !important;
-              margin: 0 auto !important;
-              position: relative !important;
-              box-shadow: 0 20px 60px rgba(23, 24, 23, 0.12), 0 0 0 1px rgba(215, 210, 200, 0.65) !important;
-              overflow: hidden !important;
-              background-color: #F7F5F0 !important;
-            }
-            html[data-theme="light"] #root,
-            body[data-theme="light"] #root {
-              background-color: #F7F5F0 !important;
-              box-shadow: 0 20px 60px rgba(23, 24, 23, 0.12), 0 0 0 1px rgba(215, 210, 200, 0.65) !important;
-            }
-
-            /* React Native Web Modal Portal Constraint on Desktop:
-               ModalPortal appends a plain <div> to document.body, inside of which ModalContent has [aria-modal="true"].
-               Constrain both the portal container and modal element to mobile-width (480px) and center them */
-            body > div:not(#root) {
-              max-width: 480px !important;
-              left: 50% !important;
-              right: auto !important;
-              transform: translateX(-50%) !important;
-              position: fixed !important;
-              top: 0 !important;
-              bottom: 0 !important;
-              width: 100% !important;
-              overflow: hidden !important;
-              box-shadow: 0 20px 60px rgba(23, 24, 23, 0.25) !important;
-              pointer-events: none !important;
-            }
-            body > div:not(#root) > * {
-              pointer-events: auto !important;
-            }
-            div[aria-modal="true"] {
-              max-width: 480px !important;
-              left: 50% !important;
-              right: auto !important;
-              transform: translateX(-50%) !important;
-              width: 100% !important;
-            }
-
-            /* When showcase screen is opened on laptop, allow full desktop width */
-            body.showcase-wide #root,
-            #root:has([data-showcase="true"]) {
               max-width: 100% !important;
+              min-height: 100vh !important;
               height: 100vh !important;
-              box-shadow: none !important;
-              border-radius: 0 !important;
+              margin: 0 !important;
+              position: relative !important;
+              overflow: hidden !important;
             }
           }
 
@@ -298,6 +286,14 @@ export default function RootLayout() {
     }
   }, []);
 
+  if (!fontsLoaded && !fontError && !fontWaitExpired) {
+    return (
+      <View style={styles.fontLoadingRoot}>
+        <ActivityIndicator size="small" color="#0A84FF" />
+      </View>
+    );
+  }
+
   return (
     <GestureHandlerRootView style={styles.root}>
       <SafeAreaProvider>
@@ -305,7 +301,9 @@ export default function RootLayout() {
           <ThemeProvider>
             <AuthRouteGuard>
               <ThemedAppContainer>
-                <TestNavigatorModal />
+                {__DEV__ && process.env.EXPO_PUBLIC_ENABLE_TEST_NAVIGATOR === 'true' ? (
+                  <TestNavigatorModal />
+                ) : null}
                 <Stack
                   screenOptions={{
                     headerShown: false,
@@ -400,6 +398,12 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: '#F7F5F0',
+  },
+  fontLoadingRoot: {
+    flex: 1,
+    backgroundColor: '#F4F8FC',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   errorContainer: {
     flex: 1,

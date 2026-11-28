@@ -1,5 +1,5 @@
 import AsyncStorage from './safeStorage.js';
-import { supabase, isSupabaseConfigured } from './supabaseClient.js';
+import { supabase, isSupabaseConfigured, isValidUUID } from './supabaseClient.js';
 import { getAllPlaces, getPlaceById, filterPlaces } from './places.js';
 import { addActivityToTrip } from './tripPlanner.js';
 import { logNotificationEvent } from './notifications.js';
@@ -7,8 +7,105 @@ import { getOrCreateHangoutChat, sendHangoutSystemEvent } from './groupChat.js';
 import { calculateDistanceKm } from './locationPickerService.js';
 
 const HANGOUTS_STORAGE_KEY = '@maybewe_hangout_groups_v1';
+const HANGOUT_PRIVATE_ADDRESS_KEY = '@maybewe_hangout_private_addr_v1';
 const HANGOUT_VOTES_KEY = '@maybewe_hangout_votes_v1';
 const HANGOUT_SCHEDULES_KEY = '@maybewe_hangout_schedules_v1';
+
+export const ADDRESS_TYPES = ['Home', 'Work', 'Other'];
+
+/**
+ * Validate Indian or international PIN / Postal code
+ */
+export function validatePinCode(pinCode, country = 'IN') {
+  const clean = String(pinCode || '').trim();
+  if (!clean) {
+    return { valid: false, error: 'PIN Code is required.' };
+  }
+  if (country === 'IN') {
+    if (!/^[1-9][0-9]{5}$/.test(clean)) {
+      return { valid: false, error: 'Enter a valid 6-digit Indian PIN code (e.g. 560038).' };
+    }
+    return { valid: true, pin_code: clean };
+  }
+  if (!/^[A-Za-z0-9\s-]{3,10}$/.test(clean)) {
+    return { valid: false, error: 'Enter a valid postal / ZIP code.' };
+  }
+  return { valid: true, pin_code: clean };
+}
+
+/**
+ * Validate structured meeting address fields
+ */
+export function validateStructuredAddress(addr = {}, country = 'IN') {
+  const errors = {};
+  const building = String(addr.building_details || '').trim();
+  const street = String(addr.street_area || '').trim();
+  const city = String(addr.city || '').trim();
+  const state = String(addr.state || '').trim();
+  const pinRes = validatePinCode(addr.pin_code, country);
+
+  if (!building) {
+    errors.building_details = 'Flat / House No. / Building Name is required.';
+  }
+  if (!street) {
+    errors.street_area = 'Street / Road / Area is required.';
+  }
+  if (!city) {
+    errors.city = 'City is required.';
+  }
+  if (!state) {
+    errors.state = 'State is required.';
+  }
+  if (!pinRes.valid) {
+    errors.pin_code = pinRes.error;
+  }
+
+  const keys = Object.keys(errors);
+  return {
+    valid: keys.length === 0,
+    errors,
+    firstError: keys.length > 0 ? errors[keys[0]] : null,
+  };
+}
+
+/**
+ * Build a non-sensitive public general area label (e.g. "Indiranagar, Bengaluru")
+ * Never includes flat/house number, PIN code, or meeting instructions.
+ */
+export function buildGeneralArea(addr = {}) {
+  const city = String(addr.city || '').trim();
+  const state = String(addr.state || '').trim();
+  const streetRaw = String(addr.street_area || '').trim();
+
+  // Extract a broad locality from street_area (last comma-separated segment if multiple)
+  let locality = '';
+  if (streetRaw) {
+    const parts = streetRaw.split(',').map((s) => s.trim()).filter(Boolean);
+    locality = parts.length > 1 ? parts[parts.length - 1] : parts[0];
+    // Avoid exposing leading house/plot numbers if user put them in street_area
+    locality = locality.replace(/^[0-9#/\-]+\s+/, '').trim();
+  }
+
+  if (locality && city && locality.toLowerCase() !== city.toLowerCase()) {
+    return `${locality}, ${city}`;
+  }
+  if (city && state) {
+    return `${city}, ${state}`;
+  }
+  return city || state || 'Location TBA';
+}
+
+/**
+ * Format full structured address for host summary & approved participants
+ */
+export function formatFullMeetingAddress(addr = {}) {
+  if (!addr || typeof addr !== 'object') return '';
+  const line1 = [addr.building_details, addr.street_area].filter(Boolean).join(', ');
+  const line2 = addr.landmark ? `Near ${addr.landmark}` : '';
+  const line3 = [addr.city, addr.state].filter(Boolean).join(', ');
+  const pin = addr.pin_code ? `- ${addr.pin_code}` : '';
+  return [line1, line2, `${line3} ${pin}`.trim()].filter(Boolean).join(', ');
+}
 
 // Seed demo hangouts for offline / demo mode
 export const DEMO_HANGOUTS = [
@@ -193,7 +290,7 @@ export async function fetchDiscoverHangouts(options = {}) {
     search = '',
     destination = '',
     currentUserId = null,
-    status = 'all', // 'all' | 'planning' | 'scheduled' | 'mine'
+    status = 'all', // 'all' | 'nearby' | 'upcoming' | 'planning' | 'scheduled' | 'mine'
   } = options;
 
   let rawHangouts = [];
@@ -209,6 +306,13 @@ export async function fetchDiscoverHangouts(options = {}) {
           title,
           description,
           destination,
+          general_area,
+          city,
+          state,
+          max_travelers,
+          join_policy,
+          latitude,
+          longitude,
           status,
           target_date,
           target_time,
@@ -218,11 +322,35 @@ export async function fetchDiscoverHangouts(options = {}) {
         `)
         .order('created_at', { ascending: false });
 
-      if (status && status !== 'all' && status !== 'mine') {
+      if (status && !['all', 'mine', 'nearby', 'upcoming'].includes(status)) {
         query = query.eq('status', status);
       }
 
-      const { data, error } = await query;
+      let { data, error } = await query;
+
+      // Backward compatibility if Migration 33 columns aren't applied on remote yet
+      if (error && (error.code === '42703' || error.message?.includes('column'))) {
+        let fallbackQuery = supabase
+          .from('hangout_groups')
+          .select(`
+            id,
+            creator_id,
+            title,
+            description,
+            destination,
+            status,
+            target_date,
+            target_time,
+            created_at,
+            members:hangout_group_members(id, user_id, role, status),
+            suggestions:hangout_place_suggestions(id, place_id, custom_place_name, notes, suggested_by)
+          `)
+          .order('created_at', { ascending: false });
+        const fbRes = await fallbackQuery;
+        data = fbRes.data;
+        error = fbRes.error;
+      }
+
       if (!error && Array.isArray(data)) {
         rawHangouts = data;
       }
@@ -231,13 +359,12 @@ export async function fetchDiscoverHangouts(options = {}) {
     }
   }
 
-  // 2. Supplement or fallback with local cache
+  // 2. Supplement or fallback with local cache (strictly non-sensitive public fields)
   try {
     const cached = await AsyncStorage.getItem(HANGOUTS_STORAGE_KEY);
     if (cached) {
       const localList = JSON.parse(cached);
       if (Array.isArray(localList) && localList.length > 0) {
-        // Merge without duplicating
         const seenIds = new Set(rawHangouts.map((h) => h.id));
         for (const loc of localList) {
           if (!seenIds.has(loc.id)) {
@@ -249,117 +376,188 @@ export async function fetchDiscoverHangouts(options = {}) {
     }
   } catch {}
 
-  // 3. Normalization and enrichment
+  // 2b. Fetch private addresses ONLY for hangouts where currentUserId is organizer or joined
+  const authorizedIds = [];
+  if (currentUserId) {
+    for (const h of rawHangouts) {
+      const allMembers = Array.isArray(h.members) ? h.members : [];
+      const isOrg = h.creator_id === currentUserId ||
+        allMembers.some((m) => (m.user_id === currentUserId || m.id === currentUserId) && m.role === 'organizer');
+      const isJoinedMember = allMembers.some(
+        (m) => (m.user_id === currentUserId || m.id === currentUserId) && (m.status === 'joined' || !m.status)
+      );
+      if (isOrg || isJoinedMember) {
+        authorizedIds.push(h.id);
+      }
+    }
+  }
+
+  const privateAddressMap = {};
+  if (authorizedIds.length > 0) {
+    if (isSupabaseConfigured) {
+      try {
+        const uuidIds = authorizedIds.filter((id) => isValidUUID(id));
+        if (uuidIds.length > 0) {
+          const { data: privRows, error: privErr } = await supabase
+            .from('hangout_private_addresses')
+            .select('*')
+            .in('hangout_id', uuidIds);
+          if (!privErr && Array.isArray(privRows)) {
+            privRows.forEach((row) => {
+              privateAddressMap[row.hangout_id] = row;
+            });
+          }
+        }
+      } catch {}
+    }
+    // Check user-scoped private address cache for offline / local mode
+    try {
+      const privRaw = await AsyncStorage.getItem(`${HANGOUT_PRIVATE_ADDRESS_KEY}_${currentUserId}`);
+      if (privRaw) {
+        const privCache = JSON.parse(privRaw);
+        if (privCache && typeof privCache === 'object') {
+          authorizedIds.forEach((id) => {
+            if (!privateAddressMap[id] && privCache[id]) {
+              privateAddressMap[id] = privCache[id];
+            }
+          });
+        }
+      }
+    } catch {}
+  }
+
+  // 3. Normalization and enrichment (strictly enforcing address privacy)
   const enriched = rawHangouts
     .map((h) => {
-      // Parse members
       const allMembers = Array.isArray(h.members) ? h.members : [];
       const joinedMembers = allMembers.filter((m) => m.status === 'joined' || !m.status);
+      const pendingMembers = allMembers.filter((m) => m.status === 'pending');
+
       const isJoined = currentUserId
         ? joinedMembers.some((m) => m.user_id === currentUserId || m.id === currentUserId)
+        : false;
+      const isPending = currentUserId && !isJoined
+        ? pendingMembers.some((m) => m.user_id === currentUserId || m.id === currentUserId)
         : false;
       const isOrganizer = currentUserId
         ? (h.creator_id === currentUserId ||
            allMembers.some((m) => (m.user_id === currentUserId || m.id === currentUserId) && m.role === 'organizer'))
         : false;
 
-      // Extract place suggestion & coordinates
+      const canViewExactAddress = Boolean(isOrganizer || isJoined);
+
+      // Extract legacy place suggestion & coordinates for backward compatibility
       const firstSugg = Array.isArray(h.suggestions) && h.suggestions.length > 0 ? h.suggestions[0] : null;
       let placeId = h.place_id || firstSugg?.place_id || null;
       let placeName = h.location_name || h.place_name || firstSugg?.custom_place_name || null;
-      let placeAddress = h.place_address || h.address || null;
+      let legacyAddress = h.place_address || h.address || null;
       let lat = h.latitude != null ? parseFloat(h.latitude) : null;
       let lng = h.longitude != null ? parseFloat(h.longitude) : null;
       let maxTravelers = h.max_travelers || 6;
       let joinPolicy = h.join_policy || 'open';
 
-      // Check if suggestion notes stored structured metadata
       if (firstSugg?.notes) {
         try {
           if (firstSugg.notes.trim().startsWith('{')) {
             const meta = JSON.parse(firstSugg.notes);
             if (meta.latitude != null && lat == null) lat = parseFloat(meta.latitude);
             if (meta.longitude != null && lng == null) lng = parseFloat(meta.longitude);
-            if (meta.address && !placeAddress) placeAddress = meta.address;
+            if (meta.address && !legacyAddress) legacyAddress = meta.address;
             if (meta.max_travelers) maxTravelers = meta.max_travelers;
             if (meta.join_policy) joinPolicy = meta.join_policy;
-          } else if (firstSugg.notes.startsWith('Address: ') && !placeAddress) {
-            placeAddress = firstSugg.notes.replace('Address: ', '');
+          } else if (firstSugg.notes.startsWith('Address: ') && !legacyAddress) {
+            legacyAddress = firstSugg.notes.replace('Address: ', '');
           }
         } catch {}
       }
 
-      // If placeId matches PLACES_DATA, enrich from catalog
       if (placeId && (lat == null || lng == null || !placeName)) {
         const place = getPlaceById(placeId);
         if (place) {
           if (!placeName) placeName = place.name;
-          if (!placeAddress) placeAddress = place.address;
+          if (!legacyAddress) legacyAddress = place.address;
           if (lat == null) lat = place.latitude;
           if (lng == null) lng = place.longitude;
         }
       }
 
-      // Compute distance if coordinates available
+      // General area for public discovery cards
+      const generalArea = h.general_area || (h.city && h.state ? `${h.city}, ${h.state}` : null) || h.destination || 'Location TBA';
+
+      // Exact private address ONLY if authorized (host or approved/joined participant)
+      const privAddr = canViewExactAddress ? (privateAddressMap[h.id] || h.private_address || null) : null;
+
+      // Compute distance if coordinates available (for Nearby discovery)
       let distanceKm = null;
       if (userCoords?.latitude != null && userCoords?.longitude != null && lat != null && lng != null) {
         distanceKm = calculateDistanceKm(userCoords.latitude, userCoords.longitude, lat, lng);
       }
 
-      return {
-        ...h,
+      // Sanitize public object: NEVER expose exact address fields to unauthorized users
+      const sanitized = {
+        id: h.id,
+        creator_id: h.creator_id,
         organizer_id: h.creator_id || h.organizer_id,
         creator_name: h.creator_name || 'Traveler',
-        title: h.title || 'Spontaneous Meetup',
+        title: h.title || 'Community Meetup',
         description: h.description || '',
-        destination: h.destination || 'India',
+        destination: h.destination || h.city || 'India',
+        general_area: generalArea,
+        city: h.city || h.destination || '',
+        state: h.state || '',
         status: h.status || 'planning',
         target_date: h.target_date || 'Upcoming',
         target_time: h.target_time || 'Flexible',
-        location_name: placeName || h.destination || 'Location TBA',
-        place_address: placeAddress || `${h.destination || 'India'}`,
+        created_at: h.created_at,
+        // Public cards show general area only; approved members can access full private_address
+        location_name: generalArea,
+        place_address: canViewExactAddress
+          ? (privAddr ? formatFullMeetingAddress(privAddr) : (legacyAddress || generalArea))
+          : generalArea,
+        private_address: privAddr,
+        can_view_exact_address: canViewExactAddress,
         latitude: lat,
         longitude: lng,
         max_travelers: maxTravelers,
         join_policy: joinPolicy,
         members: joinedMembers,
+        pending_members: isOrganizer ? pendingMembers : [],
         member_count: joinedMembers.length,
         is_joined: isJoined,
+        is_pending: isPending,
         is_organizer: isOrganizer,
         distance_km: distanceKm,
       };
+
+      return sanitized;
     })
     .filter((h) => {
-      // Exclude cancelled unless viewing My Hangouts or specifically querying cancelled
       if (h.status === 'cancelled') {
         if (status !== 'cancelled' && status !== 'mine') return false;
       }
 
-      // Filter by tab status
       if (status === 'mine') {
-        if (!h.is_organizer && !h.is_joined) return false;
+        if (!h.is_organizer && !h.is_joined && !h.is_pending) return false;
       } else if (status === 'planning') {
         if (h.status !== 'planning') return false;
-      } else if (status === 'scheduled') {
-        if (h.status !== 'scheduled' && h.status !== 'confirmed') return false;
+      } else if (status === 'scheduled' || status === 'upcoming') {
+        if (h.status === 'cancelled' || h.status === 'completed') return false;
       }
 
-      // Filter by destination
       if (destination && destination.trim()) {
         const dNorm = destination.trim().toLowerCase();
         const destMatch = (h.destination || '').toLowerCase().includes(dNorm);
-        const locMatch = (h.location_name || '').toLowerCase().includes(dNorm);
-        if (!destMatch && !locMatch) return false;
+        const areaMatch = (h.general_area || '').toLowerCase().includes(dNorm);
+        if (!destMatch && !areaMatch) return false;
       }
 
-      // Filter by search query
       if (search && search.trim()) {
         const q = search.trim().toLowerCase();
         const tMatch = (h.title || '').toLowerCase().includes(q);
         const dMatch = (h.description || '').toLowerCase().includes(q);
         const destMatch = (h.destination || '').toLowerCase().includes(q);
-        const locMatch = (h.location_name || '').toLowerCase().includes(q);
-        if (!tMatch && !dMatch && !destMatch && !locMatch) return false;
+        const areaMatch = (h.general_area || '').toLowerCase().includes(q);
+        if (!tMatch && !dMatch && !destMatch && !areaMatch) return false;
       }
 
       return true;
@@ -369,7 +567,7 @@ export async function fetchDiscoverHangouts(options = {}) {
 }
 
 /**
- * Join a Hangout (enforces capacity, duplicate joins, and checks status)
+ * Join a Hangout (enforces capacity, duplicate joins, approval policy, and checks status)
  */
 export async function joinHangout(hangoutId, user) {
   const userId = typeof user === 'object' ? (user.id || user.user_id) : user;
@@ -380,7 +578,6 @@ export async function joinHangout(hangoutId, user) {
     throw new Error('You must be logged in to join a hangout.');
   }
 
-  // 1. Fetch current hangouts to check status and capacity
   const hangouts = await fetchDiscoverHangouts({ currentUserId: userId });
   const hangout = hangouts.find((h) => h.id === hangoutId);
 
@@ -392,26 +589,79 @@ export async function joinHangout(hangoutId, user) {
     throw new Error('This hangout has been cancelled by the host.');
   }
 
-  // Check if already a member
   if (hangout.is_joined) {
     return { success: true, alreadyMember: true, message: 'You have already joined this hangout.' };
   }
 
-  // Check capacity
+  if (hangout.is_pending) {
+    return { success: true, pending: true, message: 'Your join request is awaiting host approval.' };
+  }
+
   const maxCap = hangout.max_travelers || 6;
   const currentCount = hangout.member_count || (hangout.members?.length || 0);
   if (currentCount >= maxCap) {
     throw new Error(`This hangout has reached its capacity of ${maxCap} travelers (${currentCount}/${maxCap} spots filled).`);
   }
 
-  // Add member
+  const targetStatus = hangout.join_policy === 'approval_required' ? 'pending' : 'joined';
+
   const result = await addHangoutMember(
     hangoutId,
     { id: userId, name: userName, avatar_url: userAvatar },
-    'member'
+    'member',
+    targetStatus
   );
 
-  return result;
+  return {
+    ...result,
+    pending: targetStatus === 'pending',
+    message: targetStatus === 'pending'
+      ? 'Join request sent! Exact meeting address will unlock once the host approves.'
+      : 'You have joined this hangout!',
+  };
+}
+
+/**
+ * Host approves or declines a pending join request
+ */
+export async function respondToHangoutJoinRequest(hangoutId, targetUserId, decision, hostUserId) {
+  if (!hangoutId || !targetUserId || !hostUserId) {
+    throw new Error('Missing required parameters for join request response.');
+  }
+  const newStatus = decision === 'approve' || decision === 'accepted' ? 'joined' : 'declined';
+
+  if (isSupabaseConfigured && isValidUUID(hangoutId)) {
+    const { error } = await supabase
+      .from('hangout_group_members')
+      .update({ status: newStatus })
+      .eq('hangout_id', hangoutId)
+      .eq('user_id', targetUserId);
+    if (error) {
+      throw new Error(error.message || 'Could not update join request.');
+    }
+  }
+
+  // Update local cache
+  try {
+    const cached = await AsyncStorage.getItem(HANGOUTS_STORAGE_KEY);
+    if (cached) {
+      const list = JSON.parse(cached);
+      const updated = list.map((h) => {
+        if (h.id !== hangoutId) return h;
+        return {
+          ...h,
+          members: (h.members || []).map((m) =>
+            (m.user_id === targetUserId || m.id === targetUserId)
+              ? { ...m, status: newStatus }
+              : m
+          ),
+        };
+      });
+      await AsyncStorage.setItem(HANGOUTS_STORAGE_KEY, JSON.stringify(updated));
+    }
+  } catch {}
+
+  return { success: true, status: newStatus };
 }
 
 /**
@@ -478,6 +728,7 @@ export async function createHangout(hangoutData, userId = null) {
     destination,
     locationName = null,
     address = null,
+    structuredAddress = null,
     latitude = null,
     longitude = null,
     description = '',
@@ -495,9 +746,38 @@ export async function createHangout(hangoutData, userId = null) {
   if (!finalTitle || !finalTitle.trim()) {
     throw new Error('Please enter a hangout title.');
   }
-  const finalDest = destination || hangoutData?.destination;
+
+  // Validate structured address if provided
+  let cleanPrivateAddr = null;
+  let computedGeneralArea = null;
+  let computedCity = null;
+  let computedState = null;
+
+  if (structuredAddress && typeof structuredAddress === 'object') {
+    const addrValidation = validateStructuredAddress(structuredAddress);
+    if (!addrValidation.valid) {
+      throw new Error(addrValidation.firstError || 'Please complete all required address fields.');
+    }
+    cleanPrivateAddr = {
+      address_type: ADDRESS_TYPES.includes(structuredAddress.address_type) ? structuredAddress.address_type : null,
+      building_details: String(structuredAddress.building_details || '').trim(),
+      street_area: String(structuredAddress.street_area || '').trim(),
+      landmark: String(structuredAddress.landmark || '').trim() || null,
+      city: String(structuredAddress.city || '').trim(),
+      state: String(structuredAddress.state || '').trim(),
+      pin_code: String(structuredAddress.pin_code || '').trim(),
+      meeting_instructions: String(structuredAddress.meeting_instructions || '').trim() || null,
+      exact_latitude: latitude != null ? parseFloat(latitude) : null,
+      exact_longitude: longitude != null ? parseFloat(longitude) : null,
+    };
+    computedGeneralArea = buildGeneralArea(cleanPrivateAddr);
+    computedCity = cleanPrivateAddr.city;
+    computedState = cleanPrivateAddr.state;
+  }
+
+  const finalDest = destination || hangoutData?.destination || computedCity;
   if (!finalDest || !finalDest.trim()) {
-    throw new Error('Please select a destination.');
+    throw new Error('Please select a city or destination.');
   }
 
   const hangoutId = `hangout-${Date.now()}`;
@@ -508,7 +788,13 @@ export async function createHangout(hangoutData, userId = null) {
   }
   const finalCreatorName = creatorName || hangoutData?.creator_name || 'Traveler';
 
-  const newHangout = {
+  // Never fabricate coordinates: keep null unless confirmed via geocoding/pin
+  const finalLat = latitude != null && !isNaN(parseFloat(latitude)) ? parseFloat(latitude) : null;
+  const finalLng = longitude != null && !isNaN(parseFloat(longitude)) ? parseFloat(longitude) : null;
+  const publicArea = computedGeneralArea || locationName || finalDest.trim();
+
+  // Public hangout object (safe for discovery & caching; no exact private address leaked)
+  const newHangoutPublic = {
     id: hangoutId,
     creator_id: finalCreatorId,
     organizer_id: finalCreatorId,
@@ -516,10 +802,13 @@ export async function createHangout(hangoutData, userId = null) {
     title: finalTitle.trim(),
     description: (description || notes || '').trim(),
     destination: finalDest.trim(),
-    location_name: locationName || hangoutData?.location_name || null,
-    place_address: address || hangoutData?.place_address || null,
-    latitude: latitude != null ? parseFloat(latitude) : null,
-    longitude: longitude != null ? parseFloat(longitude) : null,
+    general_area: publicArea,
+    city: computedCity || finalDest.trim(),
+    state: computedState || '',
+    location_name: publicArea,
+    place_address: cleanPrivateAddr ? publicArea : (address || hangoutData?.place_address || publicArea),
+    latitude: finalLat,
+    longitude: finalLng,
     max_travelers: maxTravelers,
     join_policy: joinPolicy,
     is_spontaneous: Boolean(isSpontaneous),
@@ -548,18 +837,17 @@ export async function createHangout(hangoutData, userId = null) {
     finalized_plan: null,
   };
 
-  // Attach initial suggestion or location metadata
-  if (initialPlaceId || locationName || latitude != null) {
+  // Legacy place-id enrichment (only if no structuredAddress was used)
+  if (!cleanPrivateAddr && (initialPlaceId || locationName || finalLat != null)) {
     const place = initialPlaceId ? getPlaceById(initialPlaceId) : null;
     const metadataPayload = JSON.stringify({
-      address: address || place?.address || '',
-      latitude: latitude != null ? parseFloat(latitude) : (place?.latitude || null),
-      longitude: longitude != null ? parseFloat(longitude) : (place?.longitude || null),
+      latitude: finalLat != null ? finalLat : (place?.latitude || null),
+      longitude: finalLng != null ? finalLng : (place?.longitude || null),
       max_travelers: maxTravelers,
       join_policy: joinPolicy,
     });
 
-    newHangout.suggestions.push({
+    newHangoutPublic.suggestions.push({
       id: `sugg-${Date.now()}`,
       place_id: initialPlaceId || null,
       custom_place_name: locationName || place?.name || null,
@@ -571,31 +859,56 @@ export async function createHangout(hangoutData, userId = null) {
     });
 
     if (place) {
-      if (!newHangout.location_name) newHangout.location_name = place.name;
-      if (!newHangout.place_address) newHangout.place_address = place.address;
-      if (newHangout.latitude == null) newHangout.latitude = place.latitude;
-      if (newHangout.longitude == null) newHangout.longitude = place.longitude;
+      if (!newHangoutPublic.location_name) newHangoutPublic.location_name = place.name;
+      if (newHangoutPublic.latitude == null) newHangoutPublic.latitude = place.latitude;
+      if (newHangoutPublic.longitude == null) newHangoutPublic.longitude = place.longitude;
     }
   }
 
   // If Supabase is connected, attempt server write first
-  if (isSupabaseConfigured && creatorId) {
+  if (isSupabaseConfigured && finalCreatorId) {
     try {
-      const { data: dbHangout, error } = await supabase
+      const insertPayload = {
+        creator_id: finalCreatorId,
+        title: finalTitle.trim(),
+        description: (description || notes || '').trim(),
+        destination: finalDest.trim(),
+        general_area: publicArea,
+        city: computedCity || finalDest.trim(),
+        state: computedState || null,
+        max_travelers: Number(maxTravelers) || 6,
+        join_policy: joinPolicy === 'approval_required' ? 'approval_required' : 'open',
+        latitude: finalLat,
+        longitude: finalLng,
+        target_date: targetDate,
+        target_time: targetTime,
+        status: 'planning',
+      };
+
+      let { data: dbHangout, error } = await supabase
         .from('hangout_groups')
-        .insert([
-          {
-            creator_id: creatorId,
-            title: title.trim(),
-            description: description.trim(),
-            destination: destination.trim(),
+        .insert([insertPayload])
+        .select()
+        .single();
+
+      // Fallback if Migration 33 columns aren't applied on remote yet
+      if (error && (error.code === '42703' || error.message?.includes('column'))) {
+        const fbRes = await supabase
+          .from('hangout_groups')
+          .insert([{
+            creator_id: finalCreatorId,
+            title: finalTitle.trim(),
+            description: (description || notes || '').trim(),
+            destination: finalDest.trim(),
             target_date: targetDate,
             target_time: targetTime,
             status: 'planning',
-          },
-        ])
-        .select()
-        .single();
+          }])
+          .select()
+          .single();
+        dbHangout = fbRes.data;
+        error = fbRes.error;
+      }
 
       if (error) {
         console.warn('Supabase createHangout error:', error);
@@ -614,14 +927,14 @@ export async function createHangout(hangoutData, userId = null) {
       }
 
       if (dbHangout) {
-        newHangout.id = dbHangout.id;
+        newHangoutPublic.id = dbHangout.id;
 
         // Add creator as organizer
         try {
           await supabase.from('hangout_group_members').insert([
             {
               hangout_id: dbHangout.id,
-              user_id: creatorId,
+              user_id: finalCreatorId,
               role: 'organizer',
               status: 'joined',
             },
@@ -630,10 +943,25 @@ export async function createHangout(hangoutData, userId = null) {
           console.warn('Error adding creator to hangout_group_members:', mErr);
         }
 
+        // Store private structured address in RLS-protected hangout_private_addresses table
+        if (cleanPrivateAddr) {
+          try {
+            await supabase.from('hangout_private_addresses').upsert(
+              {
+                hangout_id: dbHangout.id,
+                ...cleanPrivateAddr,
+              },
+              { onConflict: 'hangout_id' }
+            );
+          } catch (addrErr) {
+            console.warn('Error saving private hangout address:', addrErr);
+          }
+        }
+
         // Add invited members
         for (const member of invitedMembers) {
           const mId = member.id || member.user_id;
-          if (mId && mId !== creatorId) {
+          if (mId && mId !== finalCreatorId) {
             try {
               await supabase.from('hangout_group_members').insert([
                 {
@@ -646,11 +974,11 @@ export async function createHangout(hangoutData, userId = null) {
 
               logNotificationEvent({
                 userId: mId,
-                actorId: creatorId,
+                actorId: finalCreatorId,
                 type: 'hangout_invite',
                 entityId: dbHangout.id,
                 title: 'Hangout Invitation',
-                message: `${creatorName} invited you to "${title}" in ${destination}.`,
+                message: `${finalCreatorName} invited you to "${finalTitle}" in ${publicArea}.`,
               });
             } catch (invErr) {
               console.warn('Error adding invited member to hangout:', invErr);
@@ -658,42 +986,42 @@ export async function createHangout(hangoutData, userId = null) {
           }
         }
 
-        // Add initial suggestion with location & metadata
-        if (newHangout.suggestions.length > 0) {
-          const s = newHangout.suggestions[0];
-          try {
-            await supabase.from('hangout_place_suggestions').insert([
-              {
-                hangout_id: dbHangout.id,
-                place_id: s.place_id,
-                custom_place_name: s.custom_place_name,
-                suggested_by: creatorId,
-                notes: s.notes,
-              },
-            ]);
-          } catch (sErr) {}
-        }
-
-        // Cache to local store
+        // Cache public record to local store (NEVER store private address in shared public cache)
         try {
           const currentHangouts = await fetchUserHangouts(finalCreatorId);
-          const updated = [newHangout, ...currentHangouts];
+          const updated = [newHangoutPublic, ...currentHangouts.filter((h) => h.id !== newHangoutPublic.id)];
           await AsyncStorage.setItem(HANGOUTS_STORAGE_KEY, JSON.stringify(updated));
         } catch {}
 
+        // Cache private address strictly under creator's user-scoped key
+        if (cleanPrivateAddr) {
+          try {
+            const privKey = `${HANGOUT_PRIVATE_ADDRESS_KEY}_${finalCreatorId}`;
+            const rawPriv = await AsyncStorage.getItem(privKey);
+            const privMap = rawPriv ? JSON.parse(rawPriv) : {};
+            privMap[dbHangout.id] = cleanPrivateAddr;
+            await AsyncStorage.setItem(privKey, JSON.stringify(privMap));
+          } catch {}
+        }
+
         // Link / create dedicated group chat for this hangout
         try {
-          await getOrCreateHangoutChat(newHangout.id, finalCreatorId, {
-            title: newHangout.title,
-            description: newHangout.description,
-            destination: newHangout.destination,
-            members: newHangout.members,
+          await getOrCreateHangoutChat(newHangoutPublic.id, finalCreatorId, {
+            title: newHangoutPublic.title,
+            description: newHangoutPublic.description,
+            destination: newHangoutPublic.destination,
+            members: newHangoutPublic.members,
           });
         } catch (err) {
           console.warn('Hangout chat creation notice:', err);
         }
 
-        return { ...newHangout, success: true };
+        return {
+          ...newHangoutPublic,
+          private_address: cleanPrivateAddr,
+          can_view_exact_address: Boolean(cleanPrivateAddr),
+          success: true,
+        };
       }
     } catch (e) {
       if (e.isVerificationRequired || e.code === '42501' || e.success === false) {
@@ -704,29 +1032,45 @@ export async function createHangout(hangoutData, userId = null) {
     }
   }
 
-  // Demo fallback — strictly when Supabase is NOT configured
+  // Demo / offline fallback — strictly when Supabase is NOT configured
   const currentHangouts = await fetchUserHangouts(finalCreatorId);
-  const updated = [newHangout, ...currentHangouts];
+  const updated = [newHangoutPublic, ...currentHangouts];
   await AsyncStorage.setItem(HANGOUTS_STORAGE_KEY, JSON.stringify(updated));
 
+  if (cleanPrivateAddr && finalCreatorId) {
+    try {
+      const privKey = `${HANGOUT_PRIVATE_ADDRESS_KEY}_${finalCreatorId}`;
+      const rawPriv = await AsyncStorage.getItem(privKey);
+      const privMap = rawPriv ? JSON.parse(rawPriv) : {};
+      privMap[newHangoutPublic.id] = cleanPrivateAddr;
+      await AsyncStorage.setItem(privKey, JSON.stringify(privMap));
+    } catch {}
+  }
+
   try {
-    await getOrCreateHangoutChat(newHangout.id, finalCreatorId, {
-      title: newHangout.title,
-      description: newHangout.description,
-      destination: newHangout.destination,
-      members: newHangout.members,
+    await getOrCreateHangoutChat(newHangoutPublic.id, finalCreatorId, {
+      title: newHangoutPublic.title,
+      description: newHangoutPublic.description,
+      destination: newHangoutPublic.destination,
+      members: newHangoutPublic.members,
     });
   } catch (err) {
     console.warn('Hangout chat creation notice:', err);
   }
 
-  return { ...newHangout, success: true, isDemo: true };
+  return {
+    ...newHangoutPublic,
+    private_address: cleanPrivateAddr,
+    can_view_exact_address: Boolean(cleanPrivateAddr),
+    success: true,
+    isDemo: true,
+  };
 }
 
 /**
- * Add a member to a hangout (with duplicate member prevention)
+ * Add a member to a hangout (with duplicate member prevention & pending approval support)
  */
-export async function addHangoutMember(hangoutId, memberOrUserId, role = 'member') {
+export async function addHangoutMember(hangoutId, memberOrUserId, role = 'member', status = 'joined') {
   const memberId = typeof memberOrUserId === 'object' ? (memberOrUserId.id || memberOrUserId.user_id) : memberOrUserId;
   const memberName = typeof memberOrUserId === 'object' ? (memberOrUserId.name || 'Traveler') : 'Traveler';
 
@@ -742,7 +1086,7 @@ export async function addHangoutMember(hangoutId, memberOrUserId, role = 'member
     const existingMember = hangout.members.find(
       (m) => m.id === memberId || m.user_id === memberId
     );
-    if (existingMember) {
+    if (existingMember && existingMember.status === 'joined') {
       return { success: true, alreadyMember: true, member: existingMember };
     }
   }
@@ -752,7 +1096,7 @@ export async function addHangoutMember(hangoutId, memberOrUserId, role = 'member
     user_id: memberId,
     name: memberName,
     role: role,
-    status: 'joined',
+    status: status || 'joined',
   };
 
   if (isSupabaseConfigured && memberId) {
@@ -762,7 +1106,7 @@ export async function addHangoutMember(hangoutId, memberOrUserId, role = 'member
           hangout_id: hangoutId,
           user_id: memberId,
           role: role,
-          status: 'joined',
+          status: status || 'joined',
         },
       ]).select().single();
 
@@ -792,13 +1136,16 @@ export async function addHangoutMember(hangoutId, memberOrUserId, role = 'member
 
   // Update local cache
   if (hangout) {
+    hangout.members = (hangout.members || []).filter((m) => m.id !== memberId && m.user_id !== memberId);
     hangout.members.push(newMember);
     await AsyncStorage.setItem(HANGOUTS_STORAGE_KEY, JSON.stringify(currentHangouts));
   }
 
-  try {
-    await sendHangoutSystemEvent(hangoutId, 'member_joined', { member_name: memberName });
-  } catch (e) {}
+  if (status === 'joined') {
+    try {
+      await sendHangoutSystemEvent(hangoutId, 'member_joined', { member_name: memberName });
+    } catch (e) {}
+  }
 
   return { success: true, alreadyMember: false, member: newMember };
 }

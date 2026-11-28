@@ -1,6 +1,7 @@
 // ============================================================================
 // MAYBEWE CHAT TRAVEL SHARING MODAL (components/ChatSharePickerModal.jsx)
 // Allows travelers to share Places, Trips, Itineraries, Hangouts, and Photos
+// Upgraded to MaybeWe Blue-and-White theme
 // Zero TypeScript, Pure JavaScript/JSX
 // ============================================================================
 
@@ -24,8 +25,13 @@ import { getAllPlaces } from '../lib/places.js';
 import { getUserTrips } from '../lib/tripPlanner.js';
 import { fetchUserHangouts } from '../lib/hangouts.js';
 import { isSupabaseConfigured } from '../lib/supabaseClient.js';
-import { SHADOWS } from '../lib/theme';
 import * as ImagePicker from 'expo-image-picker';
+
+const DEMO_PHOTO_OPTIONS = [
+  'https://images.unsplash.com/photo-1512343879784-a960bf40e7f2?w=800',
+  'https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=800',
+  'https://images.unsplash.com/photo-1477587458883-47145ed94245?w=800',
+];
 
 export default function ChatSharePickerModal({
   visible,
@@ -98,17 +104,15 @@ export default function ChatSharePickerModal({
 
   const handleConfirmSendPhoto = async () => {
     if (!selectedPhoto?.uri) return;
+    setIsSendingPhoto(true);
     try {
-      setIsSendingPhoto(true);
       if (onSharePhoto) {
         await onSharePhoto(selectedPhoto.uri, photoCaption.trim());
       }
-      setSelectedPhoto(null);
-      setPhotoCaption('');
       onClose();
     } catch (err) {
-      console.warn('Error sharing photo:', err);
-      Alert.alert('Sharing Failed', 'Could not share photo. Please check connection.');
+      console.warn('Failed to send photo:', err);
+      Alert.alert('Send Error', 'Could not share the selected photo.');
     } finally {
       setIsSendingPhoto(false);
     }
@@ -124,26 +128,47 @@ export default function ChatSharePickerModal({
     );
   });
 
-  const DEMO_PHOTO_OPTIONS = [
-    'https://images.unsplash.com/photo-1512343879784-a960bf40e7f2?w=800',
-    'https://images.unsplash.com/photo-1477587458883-47145ed94245?w=800',
-    'https://images.unsplash.com/photo-1599661046289-e31897846e41?w=800',
-    'https://images.unsplash.com/photo-1506461883276-594a12b11cf3?w=800',
-    'https://images.unsplash.com/photo-1602216056096-3b40cc0c9944?w=800',
-    'https://images.unsplash.com/photo-1567157577867-05ccb1388e66?w=800',
-  ];
+  const filteredTrips = trips.filter((t) => {
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.toLowerCase();
+    return (
+      t.title?.toLowerCase().includes(q) ||
+      t.destination?.toLowerCase().includes(q) ||
+      t.starting_location?.toLowerCase().includes(q)
+    );
+  });
+
+  const filteredHangouts = hangouts.filter((h) => {
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.toLowerCase();
+    return (
+      h.title?.toLowerCase().includes(q) ||
+      h.destination?.toLowerCase().includes(q) ||
+      h.general_area?.toLowerCase().includes(q) ||
+      h.city?.toLowerCase().includes(q)
+    );
+  });
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.overlay}>
-        <View style={[styles.container, { paddingBottom: Math.max(insets.bottom, 20) }]}>
+        <View style={styles.container}>
           {/* Header */}
           <View style={styles.header}>
             <View style={styles.dragHandle} />
             <View style={styles.headerTitleRow}>
-              <Text style={styles.headerTitle}>Share with Travel Circle</Text>
-              <TouchableOpacity onPress={onClose} style={styles.closeBtn} activeOpacity={0.7}>
-                <Ionicons name="close" size={20} color="#171817" />
+              <View>
+                <Text style={styles.headerTitle}>Share with Travel Circle</Text>
+                <Text style={styles.headerSubtitle}>Discover and share spots, journeys & moments</Text>
+              </View>
+              <TouchableOpacity
+                onPress={onClose}
+                style={styles.closeBtn}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel="Close share picker"
+              >
+                <Ionicons name="close" size={18} color="#64748B" />
               </TouchableOpacity>
             </View>
 
@@ -154,7 +179,7 @@ export default function ChatSharePickerModal({
                 onPress={() => setActiveTab('place')}
                 activeOpacity={0.8}
               >
-                <Ionicons name="location" size={12} color={activeTab === 'place' ? '#FAF8F3' : '#77766F'} />
+                <Ionicons name="location" size={13} color={activeTab === 'place' ? '#FFFFFF' : '#64748B'} />
                 <Text style={[styles.tabText, activeTab === 'place' && styles.tabTextActive]}>Places</Text>
               </TouchableOpacity>
 
@@ -163,7 +188,7 @@ export default function ChatSharePickerModal({
                 onPress={() => setActiveTab('trip')}
                 activeOpacity={0.8}
               >
-                <Ionicons name="briefcase" size={12} color={activeTab === 'trip' ? '#FAF8F3' : '#77766F'} />
+                <Ionicons name="briefcase" size={13} color={activeTab === 'trip' ? '#FFFFFF' : '#64748B'} />
                 <Text style={[styles.tabText, activeTab === 'trip' && styles.tabTextActive]}>Trips</Text>
               </TouchableOpacity>
 
@@ -172,7 +197,7 @@ export default function ChatSharePickerModal({
                 onPress={() => setActiveTab('hangout')}
                 activeOpacity={0.8}
               >
-                <Ionicons name="wine" size={12} color={activeTab === 'hangout' ? '#FAF8F3' : '#77766F'} />
+                <Ionicons name="wine" size={13} color={activeTab === 'hangout' ? '#FFFFFF' : '#64748B'} />
                 <Text style={[styles.tabText, activeTab === 'hangout' && styles.tabTextActive]}>Meetups</Text>
               </TouchableOpacity>
 
@@ -181,7 +206,7 @@ export default function ChatSharePickerModal({
                 onPress={() => setActiveTab('photo')}
                 activeOpacity={0.8}
               >
-                <Ionicons name="image" size={12} color={activeTab === 'photo' ? '#FAF8F3' : '#77766F'} />
+                <Ionicons name="image" size={13} color={activeTab === 'photo' ? '#FFFFFF' : '#64748B'} />
                 <Text style={[styles.tabText, activeTab === 'photo' && styles.tabTextActive]}>Photos</Text>
               </TouchableOpacity>
 
@@ -190,26 +215,32 @@ export default function ChatSharePickerModal({
                 onPress={() => setActiveTab('live')}
                 activeOpacity={0.8}
               >
-                <Ionicons name="navigate" size={12} color={activeTab === 'live' ? '#FAF8F3' : '#77766F'} />
+                <Ionicons name="navigate" size={13} color={activeTab === 'live' ? '#FFFFFF' : '#64748B'} />
                 <Text style={[styles.tabText, activeTab === 'live' && styles.tabTextActive]}>Live</Text>
               </TouchableOpacity>
             </View>
           </View>
 
-          {/* Search Bar for Places */}
-          {activeTab === 'place' && (
+          {/* Search Bar for Places, Trips, Hangouts */}
+          {(activeTab === 'place' || activeTab === 'trip' || activeTab === 'hangout') && (
             <View style={styles.searchWrapper}>
-              <Ionicons name="search" size={16} color="#8A867E" style={{ marginRight: 8 }} />
+              <Ionicons name="search" size={16} color="#64748B" style={{ marginRight: 8 }} />
               <TextInput
                 style={styles.searchInput}
-                placeholder="Search spots in Goa, Jaipur, Udaipur..."
-                placeholderTextColor="#A19E95"
+                placeholder={
+                  activeTab === 'place'
+                    ? 'Search spots in Goa, Jaipur, Udaipur...'
+                    : activeTab === 'trip'
+                    ? 'Search trips by title or destination...'
+                    : 'Search meetups by title or area...'
+                }
+                placeholderTextColor="#94A3B8"
                 value={searchQuery}
                 onChangeText={setSearchQuery}
               />
               {searchQuery.length > 0 && (
                 <TouchableOpacity onPress={() => setSearchQuery('')}>
-                  <Ionicons name="close-circle" size={16} color="#8A867E" />
+                  <Ionicons name="close-circle" size={16} color="#94A3B8" />
                 </TouchableOpacity>
               )}
             </View>
@@ -226,7 +257,7 @@ export default function ChatSharePickerModal({
                     style={styles.optionRow}
                     activeOpacity={0.7}
                     onPress={() => {
-                      onSharePlace && onSharePlace(place);
+                      if (onSharePlace) onSharePlace(place);
                       onClose();
                     }}
                   >
@@ -239,7 +270,7 @@ export default function ChatSharePickerModal({
                     </View>
                     <View style={styles.shareBadge}>
                       <Text style={styles.shareBadgeText}>Share</Text>
-                      <Ionicons name="arrow-forward" size={11} color="#C8B27A" />
+                      <Ionicons name="arrow-forward" size={12} color="#FFFFFF" />
                     </View>
                   </TouchableOpacity>
                 ))}
@@ -249,14 +280,14 @@ export default function ChatSharePickerModal({
             {/* 2. TRIPS TAB */}
             {activeTab === 'trip' && (
               <View style={styles.listSection}>
-                {trips.length > 0 ? (
-                  trips.map((trip) => (
+                {filteredTrips.length > 0 ? (
+                  filteredTrips.map((trip) => (
                     <TouchableOpacity
                       key={trip.id}
                       style={styles.optionRow}
                       activeOpacity={0.7}
                       onPress={() => {
-                        onShareTrip && onShareTrip(trip);
+                        if (onShareTrip) onShareTrip(trip);
                         onClose();
                       }}
                     >
@@ -272,13 +303,16 @@ export default function ChatSharePickerModal({
                       </View>
                       <View style={styles.shareBadge}>
                         <Text style={styles.shareBadgeText}>Share</Text>
-                        <Ionicons name="arrow-forward" size={11} color="#C8B27A" />
+                        <Ionicons name="arrow-forward" size={12} color="#FFFFFF" />
                       </View>
                     </TouchableOpacity>
                   ))
                 ) : (
                   <View style={styles.emptyState}>
-                    <Text style={styles.emptyText}>No saved trips found. Create a trip to share!</Text>
+                    <Ionicons name="briefcase-outline" size={32} color="#94A3B8" style={{ marginBottom: 8 }} />
+                    <Text style={styles.emptyText}>
+                      {searchQuery ? 'No trips match your search.' : 'No saved trips found. Create a trip to share!'}
+                    </Text>
                   </View>
                 )}
               </View>
@@ -287,35 +321,38 @@ export default function ChatSharePickerModal({
             {/* 3. HANGOUTS TAB */}
             {activeTab === 'hangout' && (
               <View style={styles.listSection}>
-                {hangouts.length > 0 ? (
-                  hangouts.map((h) => (
+                {filteredHangouts.length > 0 ? (
+                  filteredHangouts.map((h) => (
                     <TouchableOpacity
                       key={h.id}
                       style={styles.optionRow}
                       activeOpacity={0.7}
                       onPress={() => {
-                        onShareHangout && onShareHangout(h);
+                        if (onShareHangout) onShareHangout(h);
                         onClose();
                       }}
                     >
                       <View style={[styles.rowThumbnail, styles.hangoutIconBox]}>
-                        <Ionicons name="wine" size={20} color="#FAF8F3" />
+                        <Ionicons name="wine" size={20} color="#0A84FF" />
                       </View>
                       <View style={styles.rowInfo}>
                         <Text style={styles.rowTitle} numberOfLines={1}>{h.title}</Text>
                         <Text style={styles.rowSubtitle} numberOfLines={1}>
-                          📍 {h.destination} • {h.status === 'confirmed' ? 'Confirmed' : 'Planning'}
+                          📍 {h.destination || h.general_area} • {h.status === 'confirmed' ? 'Confirmed' : 'Planning'}
                         </Text>
                       </View>
                       <View style={styles.shareBadge}>
                         <Text style={styles.shareBadgeText}>Share</Text>
-                        <Ionicons name="arrow-forward" size={11} color="#C8B27A" />
+                        <Ionicons name="arrow-forward" size={12} color="#FFFFFF" />
                       </View>
                     </TouchableOpacity>
                   ))
                 ) : (
                   <View style={styles.emptyState}>
-                    <Text style={styles.emptyText}>No active hangouts found.</Text>
+                    <Ionicons name="wine-outline" size={32} color="#94A3B8" style={{ marginBottom: 8 }} />
+                    <Text style={styles.emptyText}>
+                      {searchQuery ? 'No meetups match your search.' : 'No active hangouts found.'}
+                    </Text>
                   </View>
                 )}
               </View>
@@ -323,119 +360,19 @@ export default function ChatSharePickerModal({
 
             {/* 4. PHOTOS TAB */}
             {activeTab === 'photo' && (
-              <View>
-                {selectedPhoto ? (
-                  <View style={styles.previewContainer}>
-                    <View style={styles.previewHeader}>
-                      <Text style={styles.previewTitle}>Photo Preview</Text>
-                      <TouchableOpacity
-                        onPress={() => setSelectedPhoto(null)}
-                        disabled={isSendingPhoto}
-                        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                      >
-                        <Ionicons name="close" size={18} color="#77766F" />
-                      </TouchableOpacity>
-                    </View>
-
-                    <Image
-                      source={{ uri: selectedPhoto.uri }}
-                      style={styles.previewImage}
-                      resizeMode="cover"
-                    />
-
-                    <TextInput
-                      style={styles.captionInput}
-                      placeholder="Add a travel caption (optional)..."
-                      placeholderTextColor="#A19E95"
-                      value={photoCaption}
-                      onChangeText={setPhotoCaption}
-                      editable={!isSendingPhoto}
-                      maxLength={200}
-                    />
-
-                    <View style={styles.previewActions}>
-                      <TouchableOpacity
-                        style={styles.previewBtnChange}
-                        onPress={handlePickFromDevice}
-                        disabled={isSendingPhoto}
-                        activeOpacity={0.7}
-                      >
-                        <Ionicons name="refresh-outline" size={14} color="#171817" />
-                        <Text style={styles.previewBtnSecondaryText}>Change</Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        style={styles.previewBtnCancel}
-                        onPress={() => {
-                          setSelectedPhoto(null);
-                          setPhotoCaption('');
-                        }}
-                        disabled={isSendingPhoto}
-                        activeOpacity={0.7}
-                      >
-                        <Text style={styles.previewBtnSecondaryText}>Cancel</Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        style={[styles.previewBtnSend, isSendingPhoto && { opacity: 0.6 }]}
-                        onPress={handleConfirmSendPhoto}
-                        disabled={isSendingPhoto}
-                        activeOpacity={0.8}
-                      >
-                        {isSendingPhoto ? (
-                          <ActivityIndicator size="small" color="#FAF8F3" />
-                        ) : (
-                          <>
-                            <Ionicons name="paper-plane" size={13} color="#FAF8F3" />
-                            <Text style={styles.previewBtnText}>Send Photo</Text>
-                          </>
-                        )}
-                      </TouchableOpacity>
-                    </View>
+              <View style={styles.listSection}>
+                <View style={styles.photoDisabledNoticeCard}>
+                  <View style={styles.photoDisabledIconWrap}>
+                    <Ionicons name="images-outline" size={28} color="#0A84FF" />
                   </View>
-                ) : (
-                  <>
-                    <TouchableOpacity
-                      style={styles.devicePickBtn}
-                      activeOpacity={0.8}
-                      onPress={handlePickFromDevice}
-                    >
-                      <Ionicons name="images-outline" size={18} color="#171817" style={{ marginRight: 8 }} />
-                      <Text style={styles.devicePickBtnText}>Choose from Device Gallery</Text>
-                    </TouchableOpacity>
-
-                    {/* Isolated Demo Photo Options (strictly in development/offline demo mode) */}
-                    {!isSupabaseConfigured && (
-                      <View style={{ marginTop: 12 }}>
-                        <Text style={styles.demoSectionLabel}>Demo Travel Inspirations</Text>
-                        <View style={styles.photoGrid}>
-                          {DEMO_PHOTO_OPTIONS.map((url, idx) => (
-                            <TouchableOpacity
-                              key={idx}
-                              style={styles.photoGridItem}
-                              activeOpacity={0.8}
-                              onPress={() => setSelectedPhoto({ uri: url })}
-                            >
-                              <Image source={{ uri: url }} style={styles.photoGridImg} resizeMode="cover" />
-                              <View style={styles.photoOverlayBadge}>
-                                <Ionicons name="eye" size={12} color="#FAF8F3" />
-                              </View>
-                            </TouchableOpacity>
-                          ))}
-                        </View>
-                      </View>
-                    )}
-
-                    {isSupabaseConfigured && (
-                      <View style={styles.productionPhotoNotice}>
-                        <Ionicons name="shield-checkmark-outline" size={20} color="#C8B27A" style={{ marginBottom: 6 }} />
-                        <Text style={styles.productionNoticeText}>
-                          Select photos from your device gallery to share memorable travel moments, local gems, or meetup coordinates with your connections.
-                        </Text>
-                      </View>
-                    )}
-                  </>
-                )}
+                  <Text style={styles.photoDisabledTitle}>Photo Sharing in Chat Is Disabled</Text>
+                  <Text style={styles.photoDisabledSubtext}>
+                    To keep MaybeWe lean, ultra-fast and preserve storage capacity, arbitrary photo upload in chat conversations is paused.
+                  </Text>
+                  <Text style={styles.photoDisabledHelp}>
+                    You can still share verified trips, community meetups, curated spots, and live locations with your circle.
+                  </Text>
+                </View>
               </View>
             )}
 
@@ -444,25 +381,28 @@ export default function ChatSharePickerModal({
               <View style={styles.listSection}>
                 {/* Real-time Live Location */}
                 <TouchableOpacity
-                  style={[styles.optionRow, { borderColor: '#C8B27A', backgroundColor: '#FAF8F3' }]}
+                  style={[styles.optionRow, styles.liveLocationRow]}
                   activeOpacity={0.7}
                   onPress={() => {
                     onClose();
-                    onStartLiveLocation && onStartLiveLocation();
+                    if (onStartLiveLocation) onStartLiveLocation();
                   }}
                 >
-                  <View style={[styles.rowThumbnail, { backgroundColor: '#171817', alignItems: 'center', justifyContent: 'center' }]}>
-                    <Ionicons name="navigate" size={22} color="#C8B27A" />
+                  <View style={[styles.rowThumbnail, styles.liveIconBox]}>
+                    <Ionicons name="navigate" size={22} color="#0A84FF" />
                   </View>
                   <View style={styles.rowInfo}>
-                    <Text style={styles.rowTitle}>Start Live Location</Text>
+                    <View style={styles.liveTitleRow}>
+                      <View style={styles.pulseDot} />
+                      <Text style={styles.rowTitle}>Start Live Location</Text>
+                    </View>
                     <Text style={styles.rowSubtitle}>
                       Ephemeral real-time presence (15m, 1h, 4h). Foreground only.
                     </Text>
                   </View>
-                  <View style={[styles.shareBadge, { backgroundColor: '#171817' }]}>
+                  <View style={styles.shareBadge}>
                     <Text style={styles.shareBadgeText}>Start</Text>
-                    <Ionicons name="arrow-forward" size={11} color="#C8B27A" />
+                    <Ionicons name="arrow-forward" size={12} color="#FFFFFF" />
                   </View>
                 </TouchableOpacity>
 
@@ -472,11 +412,11 @@ export default function ChatSharePickerModal({
                   activeOpacity={0.7}
                   onPress={() => {
                     onClose();
-                    onShareMeetingSpot && onShareMeetingSpot();
+                    if (onShareMeetingSpot) onShareMeetingSpot();
                   }}
                 >
-                  <View style={[styles.rowThumbnail, { backgroundColor: '#EBE6DC', alignItems: 'center', justifyContent: 'center' }]}>
-                    <Ionicons name="pin" size={22} color="#171817" />
+                  <View style={[styles.rowThumbnail, { backgroundColor: '#F1F5F9', alignItems: 'center', justifyContent: 'center' }]}>
+                    <Ionicons name="location" size={22} color="#0A84FF" />
                   </View>
                   <View style={styles.rowInfo}>
                     <Text style={styles.rowTitle}>Share Meeting Landmark</Text>
@@ -484,9 +424,9 @@ export default function ChatSharePickerModal({
                       One-time static public cafe, transit hub, or meetup spot.
                     </Text>
                   </View>
-                  <View style={styles.shareBadge}>
-                    <Text style={styles.shareBadgeText}>Pin</Text>
-                    <Ionicons name="pin" size={11} color="#C8B27A" />
+                  <View style={styles.shareBadgeSecondary}>
+                    <Text style={styles.shareBadgeSecondaryText}>Pin</Text>
+                    <Ionicons name="pin" size={11} color="#0A84FF" />
                   </View>
                 </TouchableOpacity>
               </View>
@@ -501,27 +441,32 @@ export default function ChatSharePickerModal({
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.45)',
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
     justifyContent: 'flex-end',
   },
   container: {
-    backgroundColor: '#FAF8F3',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    maxHeight: '82%',
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    maxHeight: '85%',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.1,
+    shadowRadius: 12,
+    elevation: 8,
   },
   header: {
     paddingHorizontal: 20,
     paddingTop: 12,
-    paddingBottom: 10,
+    paddingBottom: 12,
     borderBottomWidth: 1,
-    borderBottomColor: '#E8E3D8',
+    borderBottomColor: '#F1F5F9',
   },
   dragHandle: {
     width: 36,
     height: 4,
     borderRadius: 2,
-    backgroundColor: '#D7D2C8',
+    backgroundColor: '#CBD5E1',
     alignSelf: 'center',
     marginBottom: 12,
   },
@@ -529,27 +474,32 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 12,
+    marginBottom: 14,
   },
   headerTitle: {
     fontSize: 17,
     fontWeight: '700',
-    color: '#171817',
+    color: '#0F172A',
     letterSpacing: -0.3,
   },
+  headerSubtitle: {
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: 2,
+  },
   closeBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: '#EBE6DC',
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
     alignItems: 'center',
     justifyContent: 'center',
   },
   tabBar: {
     flexDirection: 'row',
-    backgroundColor: '#EBE6DC',
+    backgroundColor: '#F1F5F9',
     padding: 3,
-    borderRadius: 10,
+    borderRadius: 12,
     gap: 4,
   },
   tabItem: {
@@ -557,44 +507,50 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 7,
-    borderRadius: 8,
+    paddingVertical: 8,
+    borderRadius: 10,
     gap: 5,
   },
   tabItemActive: {
-    backgroundColor: '#171817',
+    backgroundColor: '#0A84FF',
+    shadowColor: '#0A84FF',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+    elevation: 2,
   },
   tabText: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '600',
-    color: '#77766F',
+    color: '#64748B',
   },
   tabTextActive: {
-    color: '#FAF8F3',
+    color: '#FFFFFF',
+    fontWeight: '700',
   },
   searchWrapper: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F0ECE1',
+    backgroundColor: '#F8FAFC',
     marginHorizontal: 16,
-    marginTop: 10,
+    marginTop: 12,
     marginBottom: 4,
     paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
+    paddingVertical: 9,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#E2DCD1',
+    borderColor: '#E2E8F0',
   },
   searchInput: {
     flex: 1,
     fontSize: 13,
-    color: '#171817',
+    color: '#0F172A',
     padding: 0,
   },
   scrollContent: {
     paddingHorizontal: 16,
-    paddingTop: 8,
-    paddingBottom: 24,
+    paddingTop: 10,
+    paddingBottom: 28,
   },
   listSection: {
     gap: 8,
@@ -603,19 +559,39 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
-    padding: 10,
-    borderRadius: 12,
+    padding: 12,
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: '#E8E3D8',
+    borderColor: '#E2E8F0',
+  },
+  liveLocationRow: {
+    borderColor: '#BFDBFE',
+    backgroundColor: '#EFF6FF',
+  },
+  liveIconBox: {
+    backgroundColor: '#DBEAFE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  liveTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  pulseDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: '#0A84FF',
+    marginRight: 6,
   },
   rowThumbnail: {
     width: 48,
     height: 48,
-    borderRadius: 8,
-    backgroundColor: '#EBE6DC',
+    borderRadius: 10,
+    backgroundColor: '#F1F5F9',
   },
   hangoutIconBox: {
-    backgroundColor: '#171817',
+    backgroundColor: '#EFF6FF',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -626,49 +602,69 @@ const styles = StyleSheet.create({
   rowTitle: {
     fontSize: 14,
     fontWeight: '700',
-    color: '#171817',
+    color: '#0F172A',
   },
   rowSubtitle: {
-    fontSize: 11,
-    color: '#8A867E',
+    fontSize: 12,
+    color: '#64748B',
     marginTop: 2,
   },
   shareBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: '#171817',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 6,
+    backgroundColor: '#0A84FF',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
   },
   shareBadgeText: {
     fontSize: 11,
-    fontWeight: '600',
-    color: '#FAF8F3',
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  shareBadgeSecondary: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  shareBadgeSecondaryText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#0A84FF',
   },
   emptyState: {
-    padding: 30,
+    padding: 36,
     alignItems: 'center',
     justifyContent: 'center',
   },
   emptyText: {
-    color: '#8A867E',
+    color: '#64748B',
     fontSize: 13,
+    fontWeight: '500',
+    textAlign: 'center',
   },
   devicePickBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#EDE5DA',
-    borderRadius: 10,
-    paddingVertical: 12,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    borderRadius: 12,
+    paddingVertical: 14,
     marginBottom: 12,
   },
   devicePickBtnText: {
-    color: '#171817',
+    color: '#0A84FF',
     fontSize: 13,
-    fontWeight: '600',
+    fontWeight: '700',
   },
   photoGrid: {
     flexDirection: 'row',
@@ -681,7 +677,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     overflow: 'hidden',
     position: 'relative',
-    backgroundColor: '#EBE6DC',
+    backgroundColor: '#F1F5F9',
   },
   photoGridImg: {
     width: '100%',
@@ -691,7 +687,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     bottom: 6,
     right: 6,
-    backgroundColor: 'rgba(23, 24, 23, 0.75)',
+    backgroundColor: 'rgba(15, 23, 42, 0.75)',
     width: 24,
     height: 24,
     borderRadius: 12,
@@ -699,11 +695,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   previewContainer: {
-    backgroundColor: '#FAF8F3',
+    backgroundColor: '#FFFFFF',
     borderRadius: 14,
     padding: 14,
     borderWidth: 1,
-    borderColor: '#E8E3D8',
+    borderColor: '#E2E8F0',
     marginBottom: 12,
   },
   previewHeader: {
@@ -715,24 +711,24 @@ const styles = StyleSheet.create({
   previewTitle: {
     fontSize: 13,
     fontWeight: '700',
-    color: '#171817',
+    color: '#0F172A',
   },
   previewImage: {
     width: '100%',
     height: 220,
     borderRadius: 10,
     marginBottom: 12,
-    backgroundColor: '#EBE6DC',
+    backgroundColor: '#F1F5F9',
   },
   captionInput: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 8,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 13,
-    color: '#171817',
+    color: '#0F172A',
     borderWidth: 1,
-    borderColor: '#E8E3D8',
+    borderColor: '#E2E8F0',
     marginBottom: 12,
   },
   previewActions: {
@@ -748,7 +744,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: 8,
-    backgroundColor: '#EDE5DA',
+    backgroundColor: '#EFF6FF',
   },
   previewBtnCancel: {
     flexDirection: 'row',
@@ -756,7 +752,12 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: 8,
-    backgroundColor: '#F0ECE1',
+    backgroundColor: '#F1F5F9',
+  },
+  previewBtnCancelText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#64748B',
   },
   previewBtnSend: {
     flexDirection: 'row',
@@ -765,22 +766,22 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 16,
     borderRadius: 8,
-    backgroundColor: '#171817',
+    backgroundColor: '#0A84FF',
   },
   previewBtnText: {
     fontSize: 12,
-    fontWeight: '600',
-    color: '#FAF8F3',
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
   previewBtnSecondaryText: {
     fontSize: 12,
     fontWeight: '600',
-    color: '#171817',
+    color: '#0A84FF',
   },
   demoSectionLabel: {
     fontSize: 11,
-    fontWeight: '600',
-    color: '#8A867E',
+    fontWeight: '700',
+    color: '#64748B',
     textTransform: 'uppercase',
     letterSpacing: 0.5,
     marginBottom: 8,
@@ -789,16 +790,55 @@ const styles = StyleSheet.create({
     padding: 24,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: '#F8FAFC',
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#E8E3D8',
+    borderColor: '#E2E8F0',
     marginTop: 8,
   },
   productionNoticeText: {
     fontSize: 12,
-    color: '#77766F',
+    color: '#64748B',
     textAlign: 'center',
     lineHeight: 18,
+  },
+  photoDisabledNoticeCard: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 18,
+    padding: 24,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginTop: 10,
+  },
+  photoDisabledIconWrap: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: '#EFF6FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  photoDisabledTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginBottom: 6,
+    textAlign: 'center',
+  },
+  photoDisabledSubtext: {
+    fontSize: 12.5,
+    color: '#64748B',
+    textAlign: 'center',
+    lineHeight: 18,
+    marginBottom: 10,
+  },
+  photoDisabledHelp: {
+    fontSize: 11.5,
+    color: '#0A84FF',
+    textAlign: 'center',
+    lineHeight: 16,
+    fontWeight: '500',
   },
 });

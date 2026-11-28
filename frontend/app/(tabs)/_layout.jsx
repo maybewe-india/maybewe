@@ -16,12 +16,12 @@ import CreateHangoutModal from '../../components/CreateHangoutModal';
 import { useAuth } from '../../lib/authContext';
 
 // Navigation structure matching reference design:
-// [Home] [Map]   (+)   [Chats] [You]
+// [Home] [Explore]   (+)   [Chat] [You]
 // Routes:
 // - Home -> index
-// - Map -> discovery
+// - Explore -> explore
 // - Create (+) -> Opens CreateHangoutModal or quick creator flow
-// - Chats -> matches
+// - Chat -> matches
 // - You -> profile
 
 export function CustomTabBar({ state, descriptors, navigation, onCreatePress }) {
@@ -36,10 +36,10 @@ export function CustomTabBar({ state, descriptors, navigation, onCreatePress }) 
       iconBlur: 'home-outline',
     },
     {
-      name: 'discovery',
-      label: 'Map',
-      iconFocused: 'location',
-      iconBlur: 'location-outline',
+      name: 'explore',
+      label: 'Explore',
+      iconFocused: 'compass',
+      iconBlur: 'compass-outline',
     },
     {
       name: 'create',
@@ -157,7 +157,8 @@ export default function TabsLayout() {
         }}
       >
         <Tabs.Screen name="index" options={{ title: 'Home' }} />
-        <Tabs.Screen name="discovery" options={{ title: 'Map' }} />
+        <Tabs.Screen name="explore" options={{ title: 'Explore' }} />
+        <Tabs.Screen name="discovery" options={{ href: null, title: 'Discovery' }} />
         <Tabs.Screen name="matches" options={{ title: 'Chats' }} />
         <Tabs.Screen name="trips" options={{ title: 'Trips' }} />
         <Tabs.Screen name="profile" options={{ title: 'You' }} />

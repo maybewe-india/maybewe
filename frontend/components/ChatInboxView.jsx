@@ -16,6 +16,7 @@ import {
   Image,
   Platform,
   ActivityIndicator,
+  Modal,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
@@ -43,6 +44,7 @@ export default function ChatInboxView({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [filterType, setFilterType] = useState('all'); // 'all' | 'direct' | 'groups' | 'hangouts'
+  const [filterMenuVisible, setFilterMenuVisible] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [notifModalVisible, setNotifModalVisible] = useState(false);
   const [unreadNotifCount, setUnreadNotifCount] = useState(0);
@@ -98,9 +100,24 @@ export default function ChatInboxView({
   // - Hangouts: has hangout_id
   // - Groups: not direct and not hangout (or trip groups)
   const filteredList = conversations.filter((c) => {
-    if (filterType === 'direct') return c.is_direct;
-    if (filterType === 'hangouts') return Boolean(c.hangout_id);
-    if (filterType === 'groups') return !c.is_direct && !c.hangout_id;
+    // 1. Tab / Menu Category Filter
+    if (filterType === 'direct' && !c.is_direct) return false;
+    if (filterType === 'hangouts' && !Boolean(c.hangout_id)) return false;
+    if (filterType === 'groups' && (c.is_direct || Boolean(c.hangout_id))) return false;
+
+    // 2. Comprehensive Search Query Filter across person name, group name, description, and destination
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase().trim();
+      const nameMatch = (c.name || '').toLowerCase().includes(q);
+      const descMatch = (c.description || '').toLowerCase().includes(q);
+      const destMatch = (c.destination || '').toLowerCase().includes(q);
+      const lastMsgMatch = (c.last_message || '').toLowerCase().includes(q);
+      const membersMatch = Array.isArray(c.members) && c.members.some((m) => (m.name || '').toLowerCase().includes(q));
+      if (!nameMatch && !descMatch && !destMatch && !lastMsgMatch && !membersMatch) {
+        return false;
+      }
+    }
+
     return true;
   });
 
@@ -184,19 +201,15 @@ export default function ChatInboxView({
           <TouchableOpacity
             style={styles.filterCircleBtn}
             activeOpacity={0.8}
-            onPress={() => {
-              // Cycle or open quick filter view
-              const nextFilter = filterType === 'all' ? 'direct' : filterType === 'direct' ? 'groups' : filterType === 'groups' ? 'hangouts' : 'all';
-              setFilterType(nextFilter);
-            }}
-            accessibilityLabel="Filter chats"
+            onPress={() => setFilterMenuVisible(true)}
+            accessibilityLabel="Filter chats menu"
           >
             <Ionicons name="options-outline" size={20} color="#1A2B42" />
           </TouchableOpacity>
         </View>
 
         {/* ============================================================ */}
-        {/* 3. FILTER PILLS (All, Direct, Groups, Hangouts, Add Friends) */}
+        {/* 3. FILTER PILLS (All, Direct, Groups, Hangouts)               */}
         {/* ============================================================ */}
         <ScrollView
           horizontal
@@ -246,22 +259,6 @@ export default function ChatInboxView({
             />
             <Text style={[styles.filterPillText, filterType === 'hangouts' && styles.filterPillTextActive]}>
               Hangouts
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.filterPill, styles.addFriendsPill]}
-            onPress={() => router.push('/add-friends')}
-            activeOpacity={0.8}
-          >
-            <Ionicons
-              name="person-add-outline"
-              size={14}
-              color="#0A84FF"
-              style={{ marginRight: 5 }}
-            />
-            <Text style={[styles.filterPillText, styles.addFriendsPillText]}>
-              Add Friends
             </Text>
           </TouchableOpacity>
         </ScrollView>
@@ -443,6 +440,59 @@ export default function ChatInboxView({
           </LinearGradient>
         </TouchableOpacity>
       </View>
+
+      {/* Filter Selection Modal / Dropdown */}
+      <Modal
+        visible={filterMenuVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setFilterMenuVisible(false)}
+      >
+        <TouchableOpacity
+          style={styles.filterMenuBackdrop}
+          activeOpacity={1}
+          onPress={() => setFilterMenuVisible(false)}
+        >
+          <View style={styles.filterMenuCard}>
+            <View style={styles.filterMenuHeader}>
+              <Text style={styles.filterMenuTitle}>Filter Conversations</Text>
+              <TouchableOpacity onPress={() => setFilterMenuVisible(false)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                <Ionicons name="close" size={18} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+
+            {[
+              { id: 'all', label: 'All Conversations', icon: 'chatbubbles-outline', count: conversations.length },
+              { id: 'direct', label: 'Direct Messages', icon: 'person-outline', count: conversations.filter((c) => c.is_direct).length },
+              { id: 'groups', label: 'Group Chats', icon: 'people-outline', count: conversations.filter((c) => !c.is_direct && !c.hangout_id).length },
+              { id: 'hangouts', label: 'Community Hangouts', icon: 'calendar-outline', count: conversations.filter((c) => Boolean(c.hangout_id)).length },
+            ].map((opt) => {
+              const isSelected = filterType === opt.id;
+              return (
+                <TouchableOpacity
+                  key={opt.id}
+                  style={[styles.filterMenuItem, isSelected && styles.filterMenuItemActive]}
+                  onPress={() => {
+                    setFilterType(opt.id);
+                    setFilterMenuVisible(false);
+                  }}
+                  activeOpacity={0.7}
+                >
+                  <View style={[styles.filterMenuIconBox, isSelected && styles.filterMenuIconBoxActive]}>
+                    <Ionicons name={opt.icon} size={16} color={isSelected ? '#0A84FF' : '#64748B'} />
+                  </View>
+                  <Text style={[styles.filterMenuLabel, isSelected && styles.filterMenuLabelActive]}>
+                    {opt.label}
+                  </Text>
+                  <View style={styles.filterMenuCountBadge}>
+                    <Text style={styles.filterMenuCountText}>{opt.count}</Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </TouchableOpacity>
+      </Modal>
 
       {/* Notifications Modal */}
       <NotificationCenterModal
@@ -779,5 +829,87 @@ const styles = StyleSheet.create({
     height: '100%',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+
+  // 6. Filter Menu Popover
+  filterMenuBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  filterMenuCard: {
+    width: '100%',
+    maxWidth: 320,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    ...Platform.select({
+      web: { boxShadow: '0 8px 30px rgba(0, 0, 0, 0.12)' },
+      ios: { shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12 },
+      android: { elevation: 6 },
+    }),
+  },
+  filterMenuHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  filterMenuTitle: {
+    fontSize: 15,
+    fontFamily: FONTS.bold,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  filterMenuItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    marginBottom: 4,
+  },
+  filterMenuItemActive: {
+    backgroundColor: '#EFF6FF',
+  },
+  filterMenuIconBox: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
+  },
+  filterMenuIconBoxActive: {
+    backgroundColor: '#DBEAFE',
+  },
+  filterMenuLabel: {
+    flex: 1,
+    fontSize: 13.5,
+    color: '#334155',
+    fontWeight: '500',
+  },
+  filterMenuLabelActive: {
+    color: '#0A84FF',
+    fontWeight: '700',
+  },
+  filterMenuCountBadge: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  filterMenuCountText: {
+    fontSize: 11,
+    color: '#64748B',
+    fontWeight: '600',
   },
 });

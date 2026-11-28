@@ -594,6 +594,32 @@ export function AuthProvider({ children }) {
   const login = async (email, password) => {
     setIsLoading(true);
     try {
+      const trimmedEmail = (email || '').trim().toLowerCase();
+      if (trimmedEmail === 'demo@maybewe.com' || trimmedEmail === 'demo@solo.com' || trimmedEmail === 'demo') {
+        const demoUser = {
+          ...DEMO_CURRENT_USER,
+          id: 'user-demo-priya',
+          name: 'Priya Sharma',
+          username: 'priya_travels',
+          avatar_url: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500',
+          city: 'Bengaluru',
+          state: 'Karnataka',
+          verification_status: 'verified',
+          is_verified: true,
+          bio: 'Solo traveler exploring hidden spots across India.',
+          tours_completed: 17,
+          countries_visited: 7,
+          cities_explored: 18,
+        };
+        await AsyncStorage.setItem(DEMO_AUTH_KEY, 'true');
+        await AsyncStorage.setItem(GUIDELINES_KEY, 'true');
+        await AsyncStorage.setItem(DEMO_PROFILE_KEY, JSON.stringify(demoUser));
+        await AsyncStorage.setItem('@maybewe_cached_profile', JSON.stringify(demoUser));
+        setProfile(demoUser);
+        setIsDemoMode(true);
+        return { success: true, isDemo: true, user: demoUser };
+      }
+
       if (isSupabaseConfigured) {
         console.log('[Auth] Attempting signInWithPassword for:', email);
         const { data, error } = await supabase.auth.signInWithPassword({

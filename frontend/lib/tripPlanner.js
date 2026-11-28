@@ -1325,7 +1325,7 @@ export async function respondToTripJoinRequest(trip, requesterId, decision, host
 }
 
 /**
- * Retrieve members for a trip (from Supabase accepted matches + local cache).
+ * Retrieve members for a trip (authoritative Supabase accepted matches when online; local cache fallback offline).
  */
 export async function getTripMembers(tripId) {
   if (!tripId) return [];
@@ -1347,11 +1347,17 @@ export async function getTripMembers(tripId) {
               user_id: m.user_a_id,
               name: m.requester?.name || 'Traveler',
               avatar_url: m.requester?.avatar_url || null,
+              verification_status: m.requester?.verification_status || null,
+              is_verified: m.requester?.verification_status === 'verified',
               role: 'member',
               joined_at: m.created_at,
             });
           }
         });
+        try {
+          await AsyncStorage.setItem(TRIP_MEMBERS_PREFIX + tripId, JSON.stringify(merged));
+        } catch {}
+        return merged;
       }
     } catch {}
   }
@@ -1364,7 +1370,10 @@ export async function getTripMembers(tripId) {
         localList.forEach((m) => {
           if (m.user_id && !seen.has(m.user_id)) {
             seen.add(m.user_id);
-            merged.push(m);
+            merged.push({
+              ...m,
+              is_verified: Boolean(m.is_verified || m.verification_status === 'verified'),
+            });
           }
         });
       }
@@ -1605,39 +1614,91 @@ export function detectFreeTimeBlocks(activities = []) {
 // PACKING CHECKLIST MANAGEMENT
 // ============================================================================
 
-export function getDefaultPackingList(destination = '') {
+export function getDefaultPackingList(destination = '', travelStyle = '', weatherAdvice = null) {
   const destLower = (destination || '').toLowerCase();
-  const isMountain = destLower.includes('manali') || destLower.includes('kashmir') || destLower.includes('ladakh') || destLower.includes('shimla');
-  const isBeach = destLower.includes('goa') || destLower.includes('andaman') || destLower.includes('kerala') || destLower.includes('beach');
+  const isMountain = destLower.includes('manali') || destLower.includes('kashmir') || destLower.includes('ladakh') || destLower.includes('shimla') || destLower.includes('ooty') || destLower.includes('munnar');
+  const isBeach = destLower.includes('goa') || destLower.includes('andaman') || destLower.includes('kerala') || destLower.includes('pondicherry') || destLower.includes('beach');
+  const isTrek = (travelStyle || '').toLowerCase().includes('trek') || (travelStyle || '').toLowerCase().includes('adventure');
 
-  const base = [
-    { id: 'pack-1', text: 'Passport / Aadhaar & Govt Photo ID', checked: true },
-    { id: 'pack-2', text: 'Flight / Train E-tickets & Boarding Passes', checked: true },
-    { id: 'pack-3', text: 'Phone fast-charger & 20,000mAh Powerbank', checked: false },
-    { id: 'pack-4', text: 'Emergency cash in INR notes', checked: false },
-    { id: 'pack-5', text: 'Basic personal medical kit & electrolyte sachets', checked: false },
+  const items = [
+    // Documents
+    { id: 'p-doc-1', category: 'documents', item_name: 'Aadhaar / Govt Photo ID / Passport', is_essential: true },
+    { id: 'p-doc-2', category: 'documents', item_name: 'Train / Flight E-Tickets & Hotel Confirmations', is_essential: true },
+    { id: 'p-doc-3', category: 'documents', item_name: 'Emergency contacts & travel insurance card', is_essential: false },
+
+    // Electronics
+    { id: 'p-elec-1', category: 'electronics', item_name: 'Fast Phone Charger & Type-C/Lightning cables', is_essential: true },
+    { id: 'p-elec-2', category: 'electronics', item_name: '10,000–20,000 mAh Power Bank', is_essential: true },
+    { id: 'p-elec-3', category: 'electronics', item_name: 'Noise-canceling earphones or AirPods', is_essential: false },
+
+    // Medicines & Safety
+    { id: 'p-med-1', category: 'medicines_safety', item_name: 'Basic first-aid kit & band-aids', is_essential: true },
+    { id: 'p-med-2', category: 'medicines_safety', item_name: 'ORS / Electrolyte sachets & motion sickness tablets', is_essential: true },
+    { id: 'p-med-3', category: 'medicines_safety', item_name: 'Hand sanitizer & disinfectant wipes', is_essential: false },
+
+    // Personal Care
+    { id: 'p-care-1', category: 'personal_care', item_name: 'Toothbrush, paste & biodegradable travel soap', is_essential: true },
+    { id: 'p-care-2', category: 'personal_care', item_name: 'Broad spectrum Sunscreen (SPF 50+)', is_essential: true },
+    { id: 'p-care-3', category: 'personal_care', item_name: 'Mosquito repellent spray/roll-on', is_essential: false },
   ];
 
+  // Clothing & Activity Specific
   if (isMountain) {
-    base.push(
-      { id: 'pack-m1', text: 'Thermal base layers & fleece pullover', checked: false },
-      { id: 'pack-m2', text: 'Waterproof trekking boots with grip', checked: false },
-      { id: 'pack-m3', text: 'UV polarized sunglasses & lip butter', checked: false }
+    items.push(
+      { id: 'p-cloth-m1', category: 'clothing', item_name: 'Thermal base layers & thermal socks', is_essential: true },
+      { id: 'p-cloth-m2', category: 'clothing', item_name: 'Fleece jacket or down windcheater', is_essential: true },
+      { id: 'p-cloth-m3', category: 'clothing', item_name: 'Water-resistant trekking pants', is_essential: false },
+      { id: 'p-act-m1', category: 'activity_specific', item_name: 'High-grip hiking boots & woolen beanie', is_essential: true },
+      { id: 'p-act-m2', category: 'activity_specific', item_name: 'UV polarized sunglasses & cold-cream balm', is_essential: false }
     );
   } else if (isBeach) {
-    base.push(
-      { id: 'pack-b1', text: 'Reef-safe SPF 50+ mineral sunscreen', checked: false },
-      { id: 'pack-b2', text: 'Breathable linen shirts & quick-dry shorts', checked: false },
-      { id: 'pack-b3', text: 'Waterproof phone pouch for beach walks', checked: false }
+    items.push(
+      { id: 'p-cloth-b1', category: 'clothing', item_name: 'Breathable linen shirts & cotton t-shirts', is_essential: true },
+      { id: 'p-cloth-b2', category: 'clothing', item_name: 'Quick-dry shorts & swimwear', is_essential: true },
+      { id: 'p-cloth-b3', category: 'clothing', item_name: 'Light cotton shrug or summer hat', is_essential: false },
+      { id: 'p-act-b1', category: 'activity_specific', item_name: 'Waterproof phone pouch for beach & boat rides', is_essential: true },
+      { id: 'p-act-b2', category: 'activity_specific', item_name: 'Comfortable slip-on flip-flops', is_essential: true }
     );
   } else {
-    base.push(
-      { id: 'pack-c1', text: 'Modest lightweight cottons for heritage temples', checked: false },
-      { id: 'pack-c2', text: 'Comfortable slip-on walking footwear', checked: false }
+    items.push(
+      { id: 'p-cloth-c1', category: 'clothing', item_name: 'Comfortable casual breathable cotton shirts & pants', is_essential: true },
+      { id: 'p-cloth-c2', category: 'clothing', item_name: 'Modest wear suitable for heritage temples & monuments', is_essential: true },
+      { id: 'p-act-c1', category: 'activity_specific', item_name: 'Cushioned walking sneakers for city tours', is_essential: true }
     );
   }
 
-  return base;
+  // Weather-informed additions
+  if (weatherAdvice?.rainChance > 30) {
+    items.push({ id: 'p-wet-1', category: 'medicines_safety', item_name: 'Compact travel umbrella or lightweight raincoat', is_essential: true });
+  }
+
+  return items;
+}
+
+/**
+ * Calculate distance in km between two GPS coordinates using Haversine formula
+ */
+export function calculateCoordinatesDistanceKm(lat1, lon1, lat2, lon2) {
+  if (lat1 == null || lon1 == null || lat2 == null || lon2 == null) return null;
+  const R = 6371; // Radius of the Earth in km
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  const d = R * c;
+  return Math.round(d * 10) / 10; // Round to 1 decimal
+}
+
+/**
+ * Estimate travel time in minutes based on distance in km (realistic Indian road speed: 25-35 km/h)
+ */
+export function estimateTravelTimeMinutes(distanceKm) {
+  if (distanceKm == null || distanceKm <= 0) return null;
+  // Assume ~30 km/h average speed in tourist/city traffic plus 5 min buffer
+  const mins = Math.round((distanceKm / 30) * 60) + 5;
+  return Math.max(10, mins);
 }
 
 export async function loadPackingList(trip) {
@@ -1810,4 +1871,120 @@ export async function getSavedTrips(userId) {
   const savedIds = await getSavedTripIds(userId);
   const allTrips = await getUserTrips(userId);
   return allTrips.filter((t) => savedIds.includes(t.id));
+}
+
+/**
+ * Parse upper capacity limit from group_size (e.g. "4 – 8" -> 8, "6" -> 6).
+ * Returns null if capacity cannot be determined reliably.
+ */
+export function parseTripMaxCapacity(groupSize) {
+  if (typeof groupSize === 'number') {
+    return Number.isFinite(groupSize) && groupSize >= 1 ? Math.floor(groupSize) : null;
+  }
+  if (typeof groupSize !== 'string') return null;
+  const trimmed = groupSize.trim();
+  if (!trimmed) return null;
+  const matches = trimmed.match(/\d+/g);
+  if (!matches || matches.length === 0) return null;
+  const nums = matches.map((n) => parseInt(n, 10)).filter((n) => !isNaN(n) && n >= 1);
+  if (nums.length === 0) return null;
+  return Math.max(...nums);
+}
+
+/**
+ * Build deduplicated traveller roster: Trip Host (exactly once) + accepted members only.
+ * Pending and declined requests are strictly excluded.
+ */
+export function buildTripTravellerRoster(trip, acceptedMembers = []) {
+  const roster = [];
+  const seen = new Set();
+
+  const hostId = trip?.user_id || trip?.host?.id || null;
+  if (hostId) {
+    seen.add(hostId);
+    roster.push({
+      user_id: hostId,
+      name: trip?.host?.name || trip?.user_name || 'Trip Host',
+      avatar_url: trip?.host?.avatar || trip?.host?.avatar_url || null,
+      is_verified: Boolean(
+        trip?.host?.is_verified || trip?.host?.verification_status === 'verified'
+      ),
+      role: 'host',
+      roleLabel: 'Trip Host',
+    });
+  }
+
+  if (Array.isArray(acceptedMembers)) {
+    acceptedMembers.forEach((m) => {
+      if (!m || !m.user_id || seen.has(m.user_id)) return;
+      if (m.status && m.status !== 'accepted') return;
+      seen.add(m.user_id);
+      roster.push({
+        user_id: m.user_id,
+        name: m.name || m.user_name || 'Traveler',
+        avatar_url: m.avatar_url || m.user_avatar || null,
+        is_verified: Boolean(m.is_verified || m.verification_status === 'verified'),
+        role: 'member',
+        roleLabel: 'Traveller',
+        joined_at: m.joined_at || null,
+      });
+    });
+  }
+
+  return roster;
+}
+
+/**
+ * Compute authoritative trip availability from trip.group_size and deduplicated roster.
+ */
+export function computeTripAvailability(trip, acceptedMembers = []) {
+  const roster = buildTripTravellerRoster(trip, acceptedMembers);
+  const joinedCount = roster.length;
+  const maxCapacity = parseTripMaxCapacity(trip?.group_size);
+
+  if (maxCapacity !== null) {
+    const remainingSpots = Math.max(0, maxCapacity - joinedCount);
+    const isFull = remainingSpots === 0;
+    const fillRatio = maxCapacity > 0 ? Math.min(1, joinedCount / maxCapacity) : 0;
+    return {
+      roster,
+      joinedCount,
+      maxCapacity,
+      remainingSpots,
+      isFull,
+      fillRatio,
+      capacityLabel: `${joinedCount} / ${maxCapacity} joined`,
+      availabilityLabel: isFull
+        ? 'Trip Full'
+        : `${remainingSpots} ${remainingSpots === 1 ? 'spot' : 'spots'} remaining`,
+    };
+  }
+
+  return {
+    roster,
+    joinedCount,
+    maxCapacity: null,
+    remainingSpots: null,
+    isFull: false,
+    fillRatio: null,
+    capacityLabel: `${joinedCount} ${joinedCount === 1 ? 'traveller' : 'travellers'} joined`,
+    availabilityLabel: trip?.group_size
+      ? `Group size: ${trip.group_size}`
+      : 'Open group availability',
+  };
+}
+
+/**
+ * Calculate inclusive day count between date_from and date_to.
+ */
+export function getTripDaysCount(from, to) {
+  if (!from || !to) return 2;
+  try {
+    const d1 = new Date(from);
+    const d2 = new Date(to);
+    const diff = Math.round((d2 - d1) / (1000 * 60 * 60 * 24)) + 1;
+    return isNaN(diff) || diff < 1 ? 1 : diff;
+  } catch {
+    return 2;
+  }
 }

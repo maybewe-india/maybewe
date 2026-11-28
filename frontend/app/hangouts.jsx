@@ -1,11 +1,11 @@
 // ============================================================================
-// MAYBEWE HANGOUTS DISCOVERY SCREEN (frontend/app/hangouts.jsx)
-// Dedicated travel meetup exploration and host management screen.
-// Real data from Supabase backend. Zero fake demo profiles or listings.
-// Live location & GPS proximity sorting, map integration, real joining.
+// MAYBEWE COMMUNITY HANGOUTS DISCOVERY SCREEN (frontend/app/hangouts.jsx)
+// Clean, trustworthy community meetup discovery & host management.
+// Public cards display ONLY general area (e.g. "Indiranagar, Bengaluru").
+// Exact meeting address & instructions unlock only for host & approved guests.
 // ============================================================================
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -13,12 +13,9 @@ import {
   ScrollView,
   TouchableOpacity,
   TextInput,
-  Image,
   ActivityIndicator,
   RefreshControl,
   Alert,
-  Dimensions,
-  Platform,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
@@ -31,16 +28,16 @@ import {
   joinHangout,
   leaveHangout,
   cancelHangout,
+  respondToHangoutJoinRequest,
+  formatFullMeetingAddress,
 } from '../lib/hangouts';
 import { getCurrentDeviceLocation } from '../lib/locationPickerService';
 import CreateHangoutModal from '../components/CreateHangoutModal';
 import MaybeWeBrandLogo from '../components/ui/MaybeWeBrandLogo';
 
-const { width: SCREEN_W } = Dimensions.get('window');
-
 const FILTER_TABS = [
   { id: 'all', label: 'All Hangouts' },
-  { id: 'nearby', label: 'Nearby (GPS)' },
+  { id: 'nearby', label: 'Nearby' },
   { id: 'upcoming', label: 'Upcoming' },
   { id: 'mine', label: 'My Hangouts' },
 ];
@@ -52,7 +49,6 @@ export default function HangoutsScreen() {
   const currentUser = auth.user || auth.profile || null;
   const currentUserId = currentUser?.id || currentUser?.user_id || null;
 
-  // Screen states
   const [activeTab, setActiveTab] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [hangouts, setHangouts] = useState([]);
@@ -61,15 +57,14 @@ export default function HangoutsScreen() {
   const [errorMsg, setErrorMsg] = useState('');
   const [actionLoadingId, setActionLoadingId] = useState(null);
 
-  // User location / GPS state
+  // Separate GPS state strictly for Nearby Hangouts discovery
   const [userCoords, setUserCoords] = useState(null);
   const [userLocationName, setUserLocationName] = useState('India');
   const [isLocatingGPS, setIsLocatingGPS] = useState(false);
 
-  // Create Modal state
   const [createModalVisible, setCreateModalVisible] = useState(false);
 
-  // Fetch device GPS on mount for distance computation
+  // Optional GPS detection for Nearby discovery only (never used for hosting address)
   useEffect(() => {
     let mounted = true;
     (async () => {
@@ -91,7 +86,6 @@ export default function HangoutsScreen() {
     };
   }, []);
 
-  // Fetch hangouts
   const loadHangouts = useCallback(
     async (isPullRefresh = false) => {
       if (!isPullRefresh) setLoading(true);
@@ -104,7 +98,6 @@ export default function HangoutsScreen() {
           status: activeTab,
         });
 
-        // If 'nearby' tab is active, sort by distance
         let processed = [...list];
         if (activeTab === 'nearby') {
           processed.sort((a, b) => {
@@ -116,7 +109,7 @@ export default function HangoutsScreen() {
         }
 
         setHangouts(processed);
-      } catch (err) {
+      } catch {
         setErrorMsg('Could not load hangouts. Please pull to refresh.');
       } finally {
         setLoading(false);
@@ -135,7 +128,6 @@ export default function HangoutsScreen() {
     loadHangouts(true);
   };
 
-  // Trigger manual GPS detection
   const handleRefreshGPS = async () => {
     setIsLocatingGPS(true);
     try {
@@ -150,19 +142,18 @@ export default function HangoutsScreen() {
         }
         loadHangouts(true);
       } else {
-        Alert.alert('GPS Notice', res.error || 'Could not access device GPS.');
+        Alert.alert('Location Unavailable', res.error || 'Could not access device location.');
       }
     } catch (err) {
-      Alert.alert('GPS Error', err.message || 'Error updating location.');
+      Alert.alert('Location Error', err.message || 'Error updating location.');
     } finally {
       setIsLocatingGPS(false);
     }
   };
 
-  // Join a hangout
   const handleJoin = async (hangout) => {
     if (!currentUserId) {
-      Alert.alert('Sign In Required', 'Please sign in to join meetups with other travelers.', [
+      Alert.alert('Sign In Required', 'Please sign in to join community hangouts.', [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Sign In', onPress: () => router.push('/(auth)/login') },
       ]);
@@ -171,14 +162,17 @@ export default function HangoutsScreen() {
 
     setActionLoadingId(hangout.id);
     try {
-      await joinHangout(hangout.id, currentUser);
-      Alert.alert('Meetup Joined! 🎉', `You're now on the guest list for "${hangout.title}".`);
+      const res = await joinHangout(hangout.id, currentUser);
+      Alert.alert(
+        res?.pending ? 'Request Sent' : 'Meetup Joined',
+        res?.message || `You're on the list for "${hangout.title}".`
+      );
       loadHangouts(true);
     } catch (err) {
       if (err.isVerificationRequired) {
         Alert.alert(
           'Identity Verification Required',
-          'You must verify your government ID and selfie before joining traveler meetups.',
+          'You must verify your government ID and selfie before joining community hangouts.',
           [
             { text: 'Later', style: 'cancel' },
             { text: 'Verify Now', onPress: () => router.push('/(auth)/verification') },
@@ -192,8 +186,19 @@ export default function HangoutsScreen() {
     }
   };
 
-  // Leave a hangout
-  const handleLeave = async (hangout) => {
+  const handleRespondJoinRequest = async (hangout, requesterId, decision) => {
+    setActionLoadingId(`${hangout.id}_${requesterId}`);
+    try {
+      await respondToHangoutJoinRequest(hangout.id, requesterId, decision, currentUserId);
+      loadHangouts(true);
+    } catch (err) {
+      Alert.alert('Error', err.message || 'Could not update request.');
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  const handleLeave = (hangout) => {
     Alert.alert(
       'Leave Hangout',
       `Are you sure you want to leave "${hangout.title}"?`,
@@ -218,15 +223,14 @@ export default function HangoutsScreen() {
     );
   };
 
-  // Cancel hangout (Organizer only)
   const handleCancel = (hangout) => {
     Alert.alert(
       'Cancel Hangout',
       `Are you sure you want to cancel "${hangout.title}"? This cannot be undone.`,
       [
-        { text: 'No, Keep It', style: 'cancel' },
+        { text: 'Keep It', style: 'cancel' },
         {
-          text: 'Yes, Cancel Hangout',
+          text: 'Cancel Hangout',
           style: 'destructive',
           onPress: async () => {
             setActionLoadingId(hangout.id);
@@ -245,24 +249,24 @@ export default function HangoutsScreen() {
     );
   };
 
-  // View Location on Map
+  // Respect address privacy on map links: only pass exact coordinates/address to authorized guests
   const handleViewOnMap = (hangout) => {
-    if (hangout.latitude != null && hangout.longitude != null) {
+    if (hangout.can_view_exact_address && hangout.latitude != null && hangout.longitude != null) {
       router.push({
         pathname: '/(tabs)/discovery',
         params: {
           lat: String(hangout.latitude),
           lng: String(hangout.longitude),
-          name: hangout.location_name || hangout.title,
-          address: hangout.place_address || '',
+          name: hangout.general_area || hangout.title,
+          address: hangout.place_address || hangout.general_area || '',
         },
       });
-    } else if (hangout.destination) {
+    } else if (hangout.destination || hangout.general_area) {
       router.push({
         pathname: '/(tabs)/discovery',
         params: {
-          destination: hangout.destination,
-          name: hangout.location_name || hangout.destination,
+          destination: hangout.destination || hangout.city || hangout.general_area,
+          name: hangout.general_area || hangout.destination,
         },
       });
     } else {
@@ -270,7 +274,6 @@ export default function HangoutsScreen() {
     }
   };
 
-  // Open Chat
   const handleOpenChat = (hangout) => {
     router.push({
       pathname: `/chat/${hangout.id}`,
@@ -285,7 +288,7 @@ export default function HangoutsScreen() {
     <View style={styles.screenRoot}>
       <StatusBar style="dark" />
 
-      {/* Top Header Bar */}
+      {/* Header */}
       <View style={[styles.headerContainer, { paddingTop: Math.max(insets.top, 14) }]}>
         <View style={styles.headerTopRow}>
           <TouchableOpacity
@@ -309,13 +312,19 @@ export default function HangoutsScreen() {
 
           <TouchableOpacity
             onPress={() => setCreateModalVisible(true)}
-            style={styles.hostHeaderBtn}
+            style={styles.hostPrimaryBtn}
             activeOpacity={0.85}
             accessibilityLabel="Host a Hangout"
           >
-            <Ionicons name="add" size={16} color="#FFFFFF" />
-            <Text style={styles.hostHeaderBtnText}>Host</Text>
+            <Text style={styles.hostPrimaryBtnText}>Host a Hangout</Text>
           </TouchableOpacity>
+        </View>
+
+        <View style={styles.titleBlock}>
+          <Text style={styles.pageTitle}>Community Hangouts</Text>
+          <Text style={styles.pageSubtitle}>
+            Join local meetups or host one at an address of your choice
+          </Text>
         </View>
 
         {/* Search Bar */}
@@ -323,7 +332,7 @@ export default function HangoutsScreen() {
           <Ionicons name="search" size={17} color="#94A3B8" style={styles.searchIcon} />
           <TextInput
             style={styles.searchBarInput}
-            placeholder="Search meetups, cafes, or destinations..."
+            placeholder="Search hangouts, areas, or cities..."
             placeholderTextColor="#94A3B8"
             value={searchQuery}
             onChangeText={setSearchQuery}
@@ -356,7 +365,7 @@ export default function HangoutsScreen() {
                     name="navigate"
                     size={12}
                     color={active ? '#FFFFFF' : '#0A84FF'}
-                    style={{ marginRight: 4 }}
+                    style={{ marginRight: 5 }}
                   />
                 )}
                 <Text style={[styles.tabChipText, active && styles.tabChipTextActive]}>
@@ -367,12 +376,12 @@ export default function HangoutsScreen() {
           })}
         </ScrollView>
 
-        {/* Location Sub-banner */}
+        {/* Nearby Discovery Location Context (Optional GPS) */}
         <View style={styles.locationContextBar}>
           <View style={styles.locationContextLeft}>
             <Ionicons name="location-sharp" size={14} color="#0A84FF" />
             <Text style={styles.locationContextText} numberOfLines={1}>
-              {userCoords ? `Nearby ${userLocationName}` : `Location: ${userLocationName}`}
+              {userCoords ? `Nearby ${userLocationName}` : `Discovering in ${userLocationName}`}
             </Text>
           </View>
           <TouchableOpacity
@@ -386,19 +395,19 @@ export default function HangoutsScreen() {
             ) : (
               <>
                 <Ionicons name="locate-outline" size={13} color="#0A84FF" />
-                <Text style={styles.gpsRefreshText}>Update GPS</Text>
+                <Text style={styles.gpsRefreshText}>Update Location</Text>
               </>
             )}
           </TouchableOpacity>
         </View>
       </View>
 
-      {/* Main List Area */}
+      {/* Main List */}
       <ScrollView
         style={styles.listScrollView}
         contentContainerStyle={[
           styles.listScrollContent,
-          { paddingBottom: Math.max(insets.bottom, 24) + 60 },
+          { paddingBottom: Math.max(insets.bottom, 24) + 32 },
         ]}
         showsVerticalScrollIndicator={false}
         refreshControl={
@@ -408,12 +417,12 @@ export default function HangoutsScreen() {
         {loading && !refreshing ? (
           <View style={styles.loadingContainer}>
             <ActivityIndicator size="large" color="#0A84FF" />
-            <Text style={styles.loadingText}>Finding traveler hangouts...</Text>
+            <Text style={styles.loadingText}>Finding community hangouts...</Text>
           </View>
         ) : errorMsg ? (
           <View style={styles.errorContainer}>
             <Ionicons name="alert-circle-outline" size={36} color="#DC2626" />
-            <Text style={styles.errorTitle}>Could not load meetups</Text>
+            <Text style={styles.errorTitle}>Could not load hangouts</Text>
             <Text style={styles.errorSubtitle}>{errorMsg}</Text>
             <TouchableOpacity onPress={() => loadHangouts()} style={styles.retryBtn}>
               <Text style={styles.retryBtnText}>Retry</Text>
@@ -422,28 +431,20 @@ export default function HangoutsScreen() {
         ) : hangouts.length === 0 ? (
           <View style={styles.emptyContainer}>
             <View style={styles.emptyIconBox}>
-              <Ionicons name="people-outline" size={38} color="#0A84FF" />
+              <Ionicons name="people-outline" size={34} color="#0A84FF" />
             </View>
             <Text style={styles.emptyTitle}>
               {activeTab === 'mine'
                 ? 'No Hangouts Yet'
                 : activeTab === 'nearby'
-                ? 'No Nearby Meetups Found'
-                : 'No Hangouts Planned Yet'}
+                ? 'No Nearby Hangouts Found'
+                : 'No Hangouts Found'}
             </Text>
             <Text style={styles.emptySubtitle}>
               {activeTab === 'mine'
-                ? "You haven't joined or hosted any hangouts yet. Host one or explore meetups in your destination!"
-                : 'Be the first to host a hangout in this area and connect with verified travelers.'}
+                ? 'You have not hosted or joined a hangout yet. Use "Host a Hangout" above to start one.'
+                : 'Try adjusting your search or filter, or host a new hangout in your area.'}
             </Text>
-            <TouchableOpacity
-              onPress={() => setCreateModalVisible(true)}
-              style={styles.emptyHostBtn}
-              activeOpacity={0.85}
-            >
-              <Ionicons name="add" size={18} color="#FFFFFF" style={{ marginRight: 4 }} />
-              <Text style={styles.emptyHostBtnText}>Host a Hangout</Text>
-            </TouchableOpacity>
           </View>
         ) : (
           <View style={styles.cardsContainer}>
@@ -452,17 +453,23 @@ export default function HangoutsScreen() {
               const maxCap = hangout.max_travelers || 6;
               const filledCount = hangout.member_count || 1;
               const isFull = filledCount >= maxCap;
+              const generalArea = hangout.general_area || hangout.destination || 'Location TBA';
+              const exactFormatted = hangout.can_view_exact_address
+                ? (hangout.private_address
+                    ? formatFullMeetingAddress(hangout.private_address)
+                    : hangout.place_address)
+                : null;
 
               return (
                 <View key={hangout.id} style={styles.hangoutCard}>
-                  {/* Card Header: Host & Status */}
+                  {/* Header: Host & Policy */}
                   <View style={styles.cardHeader}>
                     <View style={styles.hostRow}>
                       <View style={styles.hostAvatarBox}>
                         <Ionicons name="person" size={16} color="#0A84FF" />
                       </View>
-                      <View style={{ marginLeft: 8 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      <View style={{ marginLeft: 10, flex: 1 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                           <Text style={styles.hostName} numberOfLines={1}>
                             {hangout.creator_name || 'Traveler'}
                           </Text>
@@ -472,61 +479,47 @@ export default function HangoutsScreen() {
                             </View>
                           )}
                         </View>
-                        <Text style={styles.destinationSub}>
-                          {hangout.destination || 'India'}
-                        </Text>
+                        <Text style={styles.destinationSub}>{generalArea}</Text>
                       </View>
                     </View>
 
-                    {/* Status Pill */}
                     <View
                       style={[
                         styles.statusPill,
-                        hangout.status === 'confirmed' || hangout.status === 'scheduled'
-                          ? styles.statusPillConfirmed
-                          : styles.statusPillPlanning,
+                        hangout.join_policy === 'approval_required'
+                          ? styles.statusPillApproval
+                          : styles.statusPillOpen,
                       ]}
                     >
                       <Text
                         style={[
                           styles.statusPillText,
-                          hangout.status === 'confirmed' || hangout.status === 'scheduled'
-                            ? styles.statusPillTextConfirmed
-                            : styles.statusPillTextPlanning,
+                          hangout.join_policy === 'approval_required'
+                            ? styles.statusPillTextApproval
+                            : styles.statusPillTextOpen,
                         ]}
                       >
-                        {hangout.status === 'confirmed' || hangout.status === 'scheduled'
-                          ? 'Scheduled'
-                          : 'Planning'}
+                        {hangout.join_policy === 'approval_required' ? 'Host Approval' : 'Open'}
                       </Text>
                     </View>
                   </View>
 
-                  {/* Hangout Title */}
+                  {/* Title & Description */}
                   <Text style={styles.hangoutTitle}>{hangout.title}</Text>
-
-                  {/* Hangout Description */}
                   {hangout.description ? (
-                    <Text style={styles.hangoutDescription} numberOfLines={2}>
+                    <Text style={styles.hangoutDescription} numberOfLines={3}>
                       {hangout.description}
                     </Text>
                   ) : null}
 
-                  {/* Location & Map Row */}
+                  {/* Public General Area Card */}
                   <View style={styles.locationSection}>
                     <View style={styles.locationInfoLeft}>
-                      <Ionicons
-                        name="location-outline"
-                        size={16}
-                        color="#0A84FF"
-                        style={{ marginTop: 2, marginRight: 6 }}
-                      />
+                      <Ionicons name="location-outline" size={16} color="#0A84FF" style={{ marginRight: 8 }} />
                       <View style={{ flex: 1 }}>
-                        <Text style={styles.locationSpotName} numberOfLines={1}>
-                          {hangout.location_name || hangout.destination}
-                        </Text>
-                        <Text style={styles.locationSpotAddress} numberOfLines={1}>
-                          {hangout.place_address || `${hangout.destination}, India`}
+                        <Text style={styles.locationAreaLabel}>General Area</Text>
+                        <Text style={styles.locationAreaValue} numberOfLines={1}>
+                          {generalArea}
                         </Text>
                       </View>
                     </View>
@@ -541,7 +534,37 @@ export default function HangoutsScreen() {
                     </TouchableOpacity>
                   </View>
 
-                  {/* Meta Row: Date, Time & Distance */}
+                  {/* Private Exact Meeting Details (Unlocked ONLY for Host & Confirmed Guests) */}
+                  {hangout.can_view_exact_address && exactFormatted ? (
+                    <View style={styles.unlockedAddressBox}>
+                      <View style={styles.unlockedHeaderRow}>
+                        <Ionicons name="lock-open-outline" size={14} color="#059669" />
+                        <Text style={styles.unlockedHeaderText}>Exact Meeting Address</Text>
+                      </View>
+                      <Text style={styles.unlockedAddressText}>{exactFormatted}</Text>
+                      {hangout.private_address?.meeting_instructions ? (
+                        <Text style={styles.unlockedInstructionsText}>
+                          Instructions: {hangout.private_address.meeting_instructions}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : hangout.is_pending ? (
+                    <View style={styles.lockedAddressBox}>
+                      <Ionicons name="time-outline" size={14} color="#D97706" />
+                      <Text style={styles.lockedPendingText}>
+                        Request pending. Exact address unlocks once the host approves you.
+                      </Text>
+                    </View>
+                  ) : (
+                    <View style={styles.lockedAddressBox}>
+                      <Ionicons name="lock-closed-outline" size={14} color="#64748B" />
+                      <Text style={styles.lockedAddressText}>
+                        Exact meeting address is shared only with confirmed participants.
+                      </Text>
+                    </View>
+                  )}
+
+                  {/* Date, Time, Distance */}
                   <View style={styles.metaRow}>
                     <View style={styles.metaItem}>
                       <Ionicons name="calendar-outline" size={13} color="#64748B" />
@@ -554,14 +577,12 @@ export default function HangoutsScreen() {
                     {hangout.distance_km != null && (
                       <View style={styles.distanceBadge}>
                         <Ionicons name="navigate-outline" size={11} color="#0A84FF" />
-                        <Text style={styles.distanceBadgeText}>
-                          {hangout.distance_km} km away
-                        </Text>
+                        <Text style={styles.distanceBadgeText}>{hangout.distance_km} km away</Text>
                       </View>
                     )}
                   </View>
 
-                  {/* Capacity & Member Count */}
+                  {/* Capacity */}
                   <View style={styles.capacityRow}>
                     <View style={styles.capacityLeft}>
                       <Ionicons name="people" size={14} color="#64748B" />
@@ -573,13 +594,44 @@ export default function HangoutsScreen() {
                       <View
                         style={[
                           styles.capacityBarFill,
-                          {
-                            width: `${Math.min(100, Math.round((filledCount / maxCap) * 100))}%`,
-                          },
+                          { width: `${Math.min(100, Math.round((filledCount / maxCap) * 100))}%` },
                         ]}
                       />
                     </View>
                   </View>
+
+                  {/* Host Pending Join Requests */}
+                  {hangout.is_organizer && hangout.pending_members?.length > 0 && (
+                    <View style={styles.pendingRequestsBox}>
+                      <Text style={styles.pendingRequestsTitle}>
+                        Pending Join Requests ({hangout.pending_members.length})
+                      </Text>
+                      {hangout.pending_members.map((pm) => {
+                        const reqUserId = pm.user_id || pm.id;
+                        return (
+                          <View key={reqUserId} style={styles.pendingReqRow}>
+                            <Text style={styles.pendingReqName} numberOfLines={1}>
+                              {pm.name || 'Traveler'}
+                            </Text>
+                            <View style={styles.pendingReqBtns}>
+                              <TouchableOpacity
+                                style={styles.approveReqBtn}
+                                onPress={() => handleRespondJoinRequest(hangout, reqUserId, 'approve')}
+                              >
+                                <Text style={styles.approveReqText}>Approve</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={styles.declineReqBtn}
+                                onPress={() => handleRespondJoinRequest(hangout, reqUserId, 'decline')}
+                              >
+                                <Text style={styles.declineReqText}>Decline</Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        );
+                      })}
+                    </View>
+                  )}
 
                   {/* Card Actions */}
                   <View style={styles.cardActionsRow}>
@@ -631,21 +683,27 @@ export default function HangoutsScreen() {
                           )}
                         </TouchableOpacity>
                       </>
+                    ) : hangout.is_pending ? (
+                      <View style={styles.pendingStatusBtn}>
+                        <Ionicons name="time-outline" size={15} color="#D97706" />
+                        <Text style={styles.pendingStatusText}>Approval Pending</Text>
+                      </View>
                     ) : (
                       <TouchableOpacity
                         onPress={() => handleJoin(hangout)}
                         disabled={isActionLoading || isFull}
-                        style={[
-                          styles.joinActionBtn,
-                          isFull && styles.joinActionBtnFull,
-                        ]}
+                        style={[styles.joinActionBtn, isFull && styles.joinActionBtnFull]}
                         activeOpacity={0.85}
                       >
                         {isActionLoading ? (
                           <ActivityIndicator size="small" color="#FFFFFF" />
                         ) : (
                           <Text style={styles.joinActionBtnText}>
-                            {isFull ? 'Hangout Full' : 'Join Hangout'}
+                            {isFull
+                              ? 'Hangout Full'
+                              : hangout.join_policy === 'approval_required'
+                              ? 'Request to Join'
+                              : 'Join Hangout'}
                           </Text>
                         )}
                       </TouchableOpacity>
@@ -658,18 +716,7 @@ export default function HangoutsScreen() {
         )}
       </ScrollView>
 
-      {/* Floating Host Hangout Button for Quick Access */}
-      <TouchableOpacity
-        onPress={() => setCreateModalVisible(true)}
-        style={[styles.floatingHostFab, { bottom: Math.max(insets.bottom, 16) + 16 }]}
-        activeOpacity={0.88}
-        accessibilityLabel="Host a Hangout"
-      >
-        <Ionicons name="add" size={22} color="#FFFFFF" />
-        <Text style={styles.floatingHostFabText}>Host Hangout</Text>
-      </TouchableOpacity>
-
-      {/* Rebuilt Create Hangout Modal */}
+      {/* Host a Hangout Modal */}
       <CreateHangoutModal
         visible={createModalVisible}
         onClose={() => setCreateModalVisible(false)}
@@ -678,7 +725,6 @@ export default function HangoutsScreen() {
           loadHangouts(true);
         }}
         currentUser={currentUser}
-        initialDestination={userLocationName !== 'India' ? userLocationName : 'Goa'}
       />
     </View>
   );
@@ -687,25 +733,20 @@ export default function HangoutsScreen() {
 const styles = StyleSheet.create({
   screenRoot: {
     flex: 1,
-    backgroundColor: '#F4F8FC',
+    backgroundColor: '#F8FAFC',
   },
   headerContainer: {
     backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
     borderBottomColor: '#E2E8F0',
     paddingHorizontal: 16,
-    paddingBottom: 10,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 3,
-    elevation: 2,
+    paddingBottom: 12,
   },
   headerTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 10,
+    marginBottom: 12,
   },
   backButton: {
     width: 36,
@@ -722,19 +763,30 @@ const styles = StyleSheet.create({
   brandLogo: {
     resizeMode: 'contain',
   },
-  hostHeaderBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  hostPrimaryBtn: {
     backgroundColor: '#0A84FF',
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 18,
-    gap: 4,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
   },
-  hostHeaderBtnText: {
-    fontFamily: FONTS.semiBold,
+  hostPrimaryBtnText: {
+    fontFamily: FONTS.bold,
     fontSize: 13,
     color: '#FFFFFF',
+  },
+  titleBlock: {
+    marginBottom: 12,
+  },
+  pageTitle: {
+    fontFamily: FONTS.bold,
+    fontSize: 21,
+    color: '#0F172A',
+  },
+  pageSubtitle: {
+    fontFamily: FONTS.regular,
+    fontSize: 13,
+    color: '#64748B',
+    marginTop: 2,
   },
   searchBarWrapper: {
     flexDirection: 'row',
@@ -743,14 +795,16 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 12,
     marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
   },
   searchIcon: {
-    marginRight: 6,
+    marginRight: 8,
   },
   searchBarInput: {
     flex: 1,
-    paddingVertical: 8,
-    fontSize: 13,
+    paddingVertical: 9,
+    fontSize: 14,
     fontFamily: FONTS.regular,
     color: '#0F172A',
   },
@@ -764,9 +818,9 @@ const styles = StyleSheet.create({
   tabChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 13,
-    paddingVertical: 6,
-    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 18,
     backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#E2E8F0',
@@ -788,34 +842,34 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingTop: 8,
-    marginTop: 6,
+    paddingTop: 10,
+    marginTop: 8,
     borderTopWidth: 1,
     borderTopColor: '#F1F5F9',
   },
   locationContextLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 5,
     flex: 1,
   },
   locationContextText: {
     fontFamily: FONTS.medium,
-    fontSize: 11,
+    fontSize: 12,
     color: '#334155',
   },
   gpsRefreshBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-    backgroundColor: '#F0F9FF',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: '#EFF6FF',
   },
   gpsRefreshText: {
     fontFamily: FONTS.semiBold,
-    fontSize: 10,
+    fontSize: 11,
     color: '#0A84FF',
   },
   listScrollView: {
@@ -828,7 +882,7 @@ const styles = StyleSheet.create({
   loadingContainer: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 48,
+    paddingVertical: 56,
     gap: 12,
   },
   loadingText: {
@@ -853,13 +907,13 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: '#64748B',
     textAlign: 'center',
-    marginBottom: 8,
   },
   retryBtn: {
     backgroundColor: '#0A84FF',
     paddingHorizontal: 18,
-    paddingVertical: 8,
-    borderRadius: 20,
+    paddingVertical: 9,
+    borderRadius: 10,
+    marginTop: 6,
   },
   retryBtnText: {
     fontFamily: FONTS.semiBold,
@@ -869,24 +923,18 @@ const styles = StyleSheet.create({
   emptyContainer: {
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 20,
-    paddingVertical: 36,
+    paddingVertical: 52,
     paddingHorizontal: 24,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    marginTop: 20,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 8,
-    elevation: 2,
   },
   emptyIconBox: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
-    backgroundColor: '#F0F9FF',
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: '#EFF6FF',
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 14,
@@ -895,7 +943,6 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.bold,
     fontSize: 17,
     color: '#0F172A',
-    fontWeight: '700',
     marginBottom: 6,
   },
   emptySubtitle: {
@@ -903,48 +950,23 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: '#64748B',
     textAlign: 'center',
-    lineHeight: 18,
-    marginBottom: 20,
-  },
-  emptyHostBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#0A84FF',
-    paddingHorizontal: 18,
-    paddingVertical: 11,
-    borderRadius: 22,
-    shadowColor: '#0A84FF',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  emptyHostBtnText: {
-    fontFamily: FONTS.bold,
-    fontSize: 14,
-    color: '#FFFFFF',
-    fontWeight: '700',
+    lineHeight: 19,
   },
   cardsContainer: {
     gap: 14,
   },
   hangoutCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 18,
+    borderRadius: 16,
     padding: 16,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 8,
-    elevation: 2,
   },
   cardHeader: {
     flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 10,
+    alignItems: 'center',
+    marginBottom: 12,
   },
   hostRow: {
     flexDirection: 'row',
@@ -952,70 +974,68 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   hostAvatarBox: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: '#F0F9FF',
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#EFF6FF',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: '#BAE6FD',
   },
   hostName: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 13,
+    fontFamily: FONTS.bold,
+    fontSize: 14,
     color: '#0F172A',
   },
   hostBadge: {
-    backgroundColor: '#E0F2FE',
-    paddingHorizontal: 5,
-    paddingVertical: 1,
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
     borderRadius: 6,
   },
   hostBadgeText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 9,
+    fontFamily: FONTS.bold,
+    fontSize: 10,
     color: '#0A84FF',
   },
   destinationSub: {
     fontFamily: FONTS.regular,
-    fontSize: 11,
+    fontSize: 12,
     color: '#64748B',
+    marginTop: 1,
   },
   statusPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 10,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 8,
   },
-  statusPillPlanning: {
-    backgroundColor: '#FEF3C7',
+  statusPillOpen: {
+    backgroundColor: '#EFF6FF',
   },
-  statusPillConfirmed: {
-    backgroundColor: '#DCFCE7',
+  statusPillApproval: {
+    backgroundColor: '#FFFBEB',
   },
   statusPillText: {
     fontFamily: FONTS.semiBold,
-    fontSize: 10,
+    fontSize: 11,
   },
-  statusPillTextPlanning: {
-    color: '#B45309',
+  statusPillTextOpen: {
+    color: '#0A84FF',
   },
-  statusPillTextConfirmed: {
-    color: '#15803D',
+  statusPillTextApproval: {
+    color: '#D97706',
   },
   hangoutTitle: {
     fontFamily: FONTS.bold,
-    fontSize: 16,
-    fontWeight: '700',
+    fontSize: 17,
     color: '#0F172A',
     marginBottom: 4,
   },
   hangoutDescription: {
     fontFamily: FONTS.regular,
-    fontSize: 12.5,
+    fontSize: 13,
     color: '#475569',
-    lineHeight: 17,
-    marginBottom: 10,
+    lineHeight: 19,
+    marginBottom: 12,
   },
   locationSection: {
     flexDirection: 'row',
@@ -1023,43 +1043,96 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     backgroundColor: '#F8FAFC',
     borderRadius: 12,
-    padding: 10,
-    marginBottom: 10,
+    padding: 12,
     borderWidth: 1,
-    borderColor: '#F1F5F9',
+    borderColor: '#E2E8F0',
+    marginBottom: 10,
   },
   locationInfoLeft: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     flex: 1,
-    marginRight: 8,
+    marginRight: 10,
   },
-  locationSpotName: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 12.5,
-    color: '#0F172A',
-  },
-  locationSpotAddress: {
-    fontFamily: FONTS.regular,
-    fontSize: 11,
+  locationAreaLabel: {
+    fontFamily: FONTS.medium,
+    fontSize: 10,
     color: '#64748B',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  locationAreaValue: {
+    fontFamily: FONTS.bold,
+    fontSize: 13,
+    color: '#0F172A',
     marginTop: 1,
   },
   viewMapBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#BAE6FD',
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 12,
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    gap: 4,
   },
   viewMapBtnText: {
     fontFamily: FONTS.semiBold,
-    fontSize: 11,
+    fontSize: 12,
     color: '#0A84FF',
+  },
+  unlockedAddressBox: {
+    backgroundColor: '#ECFDF5',
+    borderRadius: 10,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    marginBottom: 10,
+  },
+  unlockedHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginBottom: 3,
+  },
+  unlockedHeaderText: {
+    fontFamily: FONTS.bold,
+    fontSize: 11,
+    color: '#059669',
+  },
+  unlockedAddressText: {
+    fontFamily: FONTS.medium,
+    fontSize: 12,
+    color: '#065F46',
+    lineHeight: 17,
+  },
+  unlockedInstructionsText: {
+    fontFamily: FONTS.regular,
+    fontSize: 11,
+    color: '#047857',
+    marginTop: 4,
+  },
+  lockedAddressBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 10,
+  },
+  lockedAddressText: {
+    flex: 1,
+    fontFamily: FONTS.regular,
+    fontSize: 11,
+    color: '#64748B',
+  },
+  lockedPendingText: {
+    flex: 1,
+    fontFamily: FONTS.medium,
+    fontSize: 11,
+    color: '#B45309',
   },
   metaRow: {
     flexDirection: 'row',
@@ -1074,22 +1147,22 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   metaText: {
-    fontFamily: FONTS.regular,
+    fontFamily: FONTS.medium,
     fontSize: 12,
-    color: '#64748B',
+    color: '#475569',
   },
   distanceBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
-    backgroundColor: '#F0F9FF',
+    backgroundColor: '#EFF6FF',
     paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: 8,
+    borderRadius: 6,
   },
   distanceBadgeText: {
     fontFamily: FONTS.semiBold,
-    fontSize: 10.5,
+    fontSize: 11,
     color: '#0A84FF',
   },
   capacityRow: {
@@ -1098,29 +1171,81 @@ const styles = StyleSheet.create({
   capacityLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
     marginBottom: 5,
   },
   capacityText: {
     fontFamily: FONTS.medium,
-    fontSize: 11.5,
-    color: '#64748B',
+    fontSize: 12,
+    color: '#475569',
   },
   capacityBarBackground: {
-    height: 5,
+    height: 6,
+    backgroundColor: '#E2E8F0',
     borderRadius: 3,
-    backgroundColor: '#F1F5F9',
     overflow: 'hidden',
   },
   capacityBarFill: {
-    height: 5,
-    borderRadius: 3,
+    height: '100%',
     backgroundColor: '#0A84FF',
+    borderRadius: 3,
+  },
+  pendingRequestsBox: {
+    backgroundColor: '#FFFBEB',
+    borderRadius: 10,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    marginBottom: 12,
+    gap: 8,
+  },
+  pendingRequestsTitle: {
+    fontFamily: FONTS.bold,
+    fontSize: 12,
+    color: '#92400E',
+  },
+  pendingReqRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  pendingReqName: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 13,
+    color: '#0F172A',
+    flex: 1,
+  },
+  pendingReqBtns: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  approveReqBtn: {
+    backgroundColor: '#0A84FF',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+  },
+  approveReqText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 11,
+    color: '#FFFFFF',
+  },
+  declineReqBtn: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+  },
+  declineReqText: {
+    fontFamily: FONTS.semiBold,
+    fontSize: 11,
+    color: '#475569',
   },
   cardActionsRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+    gap: 10,
     paddingTop: 10,
     borderTopWidth: 1,
     borderTopColor: '#F1F5F9',
@@ -1130,53 +1255,62 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#F0F9FF',
-    borderWidth: 1,
-    borderColor: '#BAE6FD',
-    paddingVertical: 9,
-    borderRadius: 12,
-    gap: 5,
+    backgroundColor: '#EFF6FF',
+    paddingVertical: 10,
+    borderRadius: 10,
+    gap: 6,
   },
   chatActionBtnText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 12.5,
+    fontFamily: FONTS.bold,
+    fontSize: 13,
     color: '#0A84FF',
   },
   cancelActionBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 10,
     backgroundColor: '#FEF2F2',
-    borderWidth: 1,
-    borderColor: '#FECACA',
     alignItems: 'center',
     justifyContent: 'center',
   },
   cancelActionBtnText: {
-    fontFamily: FONTS.semiBold,
-    fontSize: 12.5,
+    fontFamily: FONTS.bold,
+    fontSize: 13,
     color: '#DC2626',
   },
   leaveActionBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 10,
     backgroundColor: '#F1F5F9',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
     alignItems: 'center',
     justifyContent: 'center',
   },
   leaveActionBtnText: {
-    fontFamily: FONTS.medium,
-    fontSize: 12.5,
+    fontFamily: FONTS.semiBold,
+    fontSize: 13,
     color: '#475569',
+  },
+  pendingStatusBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#FFFBEB',
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  pendingStatusText: {
+    fontFamily: FONTS.bold,
+    fontSize: 13,
+    color: '#D97706',
   },
   joinActionBtn: {
     flex: 1,
     backgroundColor: '#0A84FF',
-    paddingVertical: 10,
-    borderRadius: 12,
+    paddingVertical: 11,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1185,30 +1319,7 @@ const styles = StyleSheet.create({
   },
   joinActionBtnText: {
     fontFamily: FONTS.bold,
-    fontSize: 13,
-    color: '#FFFFFF',
-    fontWeight: '700',
-  },
-  floatingHostFab: {
-    position: 'absolute',
-    right: 20,
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#0A84FF',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 28,
-    gap: 6,
-    shadowColor: '#0A84FF',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 6,
-  },
-  floatingHostFabText: {
-    fontFamily: FONTS.bold,
     fontSize: 14,
     color: '#FFFFFF',
-    fontWeight: '700',
   },
 });

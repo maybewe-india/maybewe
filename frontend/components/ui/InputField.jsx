@@ -59,11 +59,24 @@ export default function InputField({
   onBlur,
   returnKeyType,
   onSubmitEditing,
+  accentColor,
+  containerBg,
+  containerBorderColor,
+  textColor,
+  labelColor,
+  iconColor,
 }) {
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
   const [isFocused, setIsFocused] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const borderAnim = useRef(new Animated.Value(0)).current;
+
+  const activePrimary = accentColor || colors.primary;
+  const resolvedBg = containerBg || colors.inputBg;
+  const resolvedBorder = containerBorderColor || colors.inputBorder;
+  const resolvedText = textColor || colors.textPrimary;
+  const resolvedLabel = labelColor || colors.textSecondary;
+  const resolvedIcon = iconColor || colors.textMuted;
 
   const handleFocus = () => {
     setIsFocused(true);
@@ -87,7 +100,7 @@ export default function InputField({
 
   const borderColor = borderAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [colors.inputBorder, colors.primary],
+    outputRange: [resolvedBorder, activePrimary],
   });
 
   const borderWidth = borderAnim.interpolate({
@@ -97,16 +110,16 @@ export default function InputField({
 
   return (
     <View style={[styles.wrapper, style]}>
-      {label && <Text style={[styles.label, { color: colors.textSecondary }]}>{label}</Text>}
+      {label && <Text style={[styles.label, { color: resolvedLabel }]}>{label}</Text>}
       <Animated.View
         style={[
           styles.inputContainer,
           {
-            backgroundColor: colors.inputBg,
+            backgroundColor: resolvedBg,
             borderColor,
             borderWidth,
           },
-          error && { borderColor: colors.danger },
+          error && { borderColor: '#DC2626' },
           !editable && styles.inputDisabled,
         ]}
       >
@@ -114,20 +127,20 @@ export default function InputField({
           <Ionicons
             name={icon}
             size={18}
-            color={isFocused ? colors.primary : colors.textMuted}
+            color={isFocused ? activePrimary : resolvedIcon}
             style={styles.leftIcon}
           />
         )}
         <TextInput
           style={[
             styles.input,
-            { color: colors.textPrimary },
+            { color: resolvedText },
             icon && styles.inputWithIcon,
             multiline && styles.multilineInput,
             inputStyle,
           ]}
           placeholder={placeholder}
-          placeholderTextColor={placeholderTextColor || colors.textMuted || '#77766F'}
+          placeholderTextColor={placeholderTextColor || colors.textMuted || '#94A3B8'}
           value={value}
           onChangeText={onChangeText}
           secureTextEntry={secureTextEntry && !showPassword}
@@ -145,7 +158,7 @@ export default function InputField({
           editable={editable}
           returnKeyType={returnKeyType}
           onSubmitEditing={onSubmitEditing}
-          selectionColor={colors.primary}
+          selectionColor={activePrimary}
         />
         {secureTextEntry && (
           <TouchableOpacity
@@ -156,22 +169,22 @@ export default function InputField({
             accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
           >
             <Ionicons
-              name={showPassword ? 'eye-off-outline' : 'eye-outline'}
-              size={18}
-              color={colors.textMuted}
+              name={showPassword ? 'eye-outline' : 'eye-off-outline'}
+              size={19}
+              color={showPassword ? activePrimary : resolvedIcon}
             />
           </TouchableOpacity>
         )}
         {rightActionIcon && rightAction && !secureTextEntry && (
           <TouchableOpacity onPress={rightAction} style={styles.rightIcon}>
-            <Ionicons name={rightActionIcon} size={18} color={colors.primary} />
+            <Ionicons name={rightActionIcon} size={18} color={activePrimary} />
           </TouchableOpacity>
         )}
       </Animated.View>
       {error ? (
-        <Text style={[styles.errorText, { color: colors.danger }]}>{error}</Text>
+        <Text style={[styles.errorText, { color: '#DC2626' }]}>{error}</Text>
       ) : helperText ? (
-        <Text style={[styles.helperText, { color: colors.textMuted }]}>{helperText}</Text>
+        <Text style={[styles.helperText, { color: resolvedIcon }]}>{helperText}</Text>
       ) : null}
     </View>
   );

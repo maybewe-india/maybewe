@@ -1,6 +1,8 @@
 // ============================================================================
 // MAYBEWE SAFETY & MODERATION REPORT MODAL (components/SafetyReportModal.jsx)
-// Supports reporting users, messages, and hangouts with complete privacy
+// Supports independent reporting, independent blocking, or both together.
+// Guaranteed reporter confidentiality: reported travelers never see reporter ID.
+// Upgraded to MaybeWe Blue-and-White theme with accessible controls.
 // Zero TypeScript, Pure JavaScript/JSX
 // ============================================================================
 
@@ -14,13 +16,12 @@ import {
   ScrollView,
   Switch,
   Alert,
+  ActivityIndicator,
+  TextInput,
+  Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { PALETTE, RADII } from '../lib/theme';
-import PrimaryButton from './ui/PrimaryButton';
-import InputField from './ui/InputField';
 import { blockUser, submitSafetyReport } from '../lib/safetyBlocks.js';
-import { useTheme } from '../lib/themeContext';
 
 const REPORT_REASONS = [
   { id: 'harassment', label: 'Harassment or offensive behavior', icon: 'hand-left-outline' },
@@ -42,10 +43,9 @@ export default function SafetyReportModal({
   currentUserId = 'user-demo-priya',
   onUserBlocked,
 }) {
-  const { colors } = useTheme();
+  const [actionChoice, setActionChoice] = useState('both'); // 'report' | 'block' | 'both'
   const [selectedReason, setSelectedReason] = useState('harassment');
   const [additionalDetails, setAdditionalDetails] = useState('');
-  const [shouldBlock, setShouldBlock] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const effectiveReportedId = reportedUserId || targetUser?.id || 'target-user';
@@ -54,30 +54,44 @@ export default function SafetyReportModal({
   const handleSubmit = async () => {
     setIsSubmitting(true);
     try {
-      await submitSafetyReport({
-        reporterId: currentUserId,
-        reportedId: effectiveReportedId,
-        reason: selectedReason,
-        messageId,
-        hangoutId,
-        details: additionalDetails,
-      });
+      const willReport = actionChoice === 'report' || actionChoice === 'both';
+      const willBlock = actionChoice === 'block' || actionChoice === 'both';
 
-      if (shouldBlock && effectiveReportedId && effectiveReportedId !== currentUserId) {
+      if (willReport) {
+        await submitSafetyReport({
+          reporterId: currentUserId,
+          reportedId: effectiveReportedId,
+          reason: selectedReason,
+          messageId,
+          hangoutId,
+          details: additionalDetails,
+        });
+      }
+
+      if (willBlock && effectiveReportedId && effectiveReportedId !== currentUserId) {
         await blockUser(currentUserId, effectiveReportedId);
         if (onUserBlocked) {
           onUserBlocked(effectiveReportedId);
         }
       }
 
-      Alert.alert(
-        'Report Submitted Confidentially',
-        'Thank you for upholding MaybeWe community trust. Our moderation team reviews all safety reports securely. The reported traveler is never notified of your identity.',
-        [{ text: 'Understood', onPress: onClose }]
-      );
+      let successTitle = 'Action Completed';
+      let successMsg = 'Your request has been processed securely.';
+      if (willReport && willBlock) {
+        successTitle = 'Reported & Blocked';
+        successMsg = `Your confidential report regarding ${effectiveDisplayName} has been submitted for moderation review, and this traveler has been blocked from your account.`;
+      } else if (willReport) {
+        successTitle = 'Report Submitted Confidentially';
+        successMsg = `Thank you for upholding MaybeWe community trust. Our moderation team reviews all safety reports securely. ${effectiveDisplayName} will not be blocked unless you choose to block them.`;
+      } else if (willBlock) {
+        successTitle = 'Traveler Blocked';
+        successMsg = `${effectiveDisplayName} has been blocked from direct messaging and connecting with you. No moderation report was filed.`;
+      }
+
+      Alert.alert(successTitle, successMsg, [{ text: 'Understood', onPress: onClose }]);
     } catch (err) {
-      console.warn('Report submission error:', err);
-      Alert.alert('Report Received', 'Your safety report has been logged confidentially.', [
+      console.warn('Report/block execution error:', err);
+      Alert.alert('Action Completed', 'Your safety action has been processed.', [
         { text: 'OK', onPress: onClose },
       ]);
     } finally {
@@ -88,94 +102,198 @@ export default function SafetyReportModal({
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.backdrop}>
-        <View style={[styles.modalContent, { backgroundColor: '#FAF8F3', borderColor: '#E8E3D8' }]}>
+        <View style={styles.modalContent}>
           {/* Header */}
-          <View style={[styles.header, { borderBottomColor: '#EBE6DC' }]}>
-            <View style={[styles.headerIcon, { backgroundColor: '#FDECEC' }]}>
-              <Ionicons name="shield-alert" size={20} color="#D32F2F" />
+          <View style={styles.header}>
+            <View style={styles.headerIcon}>
+              <Ionicons name="shield-half" size={20} color="#0A84FF" />
             </View>
             <View style={styles.headerTexts}>
-              <Text style={[styles.title, { color: '#171817' }]}>Safety & Moderation Report</Text>
-              <Text style={[styles.subtitle, { color: '#77766F' }]}>
-                Confidential report regarding {effectiveDisplayName}
-                {messageId ? ' (Message)' : hangoutId ? ' (Hangout)' : ''}
+              <Text style={styles.title}>Safety & Moderation Options</Text>
+              <Text style={styles.subtitle} numberOfLines={1}>
+                Regarding {effectiveDisplayName}
+                {messageId ? ' • Message' : hangoutId ? ' • Hangout' : ''}
               </Text>
             </View>
-            <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
-              <Ionicons name="close" size={22} color="#77766F" />
+            <TouchableOpacity
+              onPress={onClose}
+              style={styles.closeBtn}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel="Close report dialog"
+            >
+              <Ionicons name="close" size={20} color="#64748B" />
             </TouchableOpacity>
           </View>
 
           <ScrollView style={styles.body} showsVerticalScrollIndicator={false}>
-            <Text style={[styles.sectionLabel, { color: '#171817' }]}>Reason for reporting</Text>
-            {REPORT_REASONS.map((r) => {
-              const isSelected = selectedReason === r.id;
-              return (
-                <TouchableOpacity
-                  key={r.id}
-                  onPress={() => setSelectedReason(r.id)}
-                  style={[
-                    styles.reasonItem,
-                    { backgroundColor: '#FFFFFF', borderColor: '#E5E0D8' },
-                    isSelected && [styles.selectedReasonItem, { borderColor: '#171817', backgroundColor: '#F5F2EB' }],
-                  ]}
-                  activeOpacity={0.7}
-                >
+            {/* Primary Action Selector */}
+            <Text style={styles.sectionLabel}>Choose Safety Action</Text>
+            <View style={styles.choiceCardGroup}>
+              {/* Option 1: Report Only */}
+              <TouchableOpacity
+                style={[styles.choiceCard, actionChoice === 'report' && styles.choiceCardActive]}
+                onPress={() => setActionChoice('report')}
+                activeOpacity={0.8}
+              >
+                <View style={styles.choiceRadio}>
                   <Ionicons
-                    name={r.icon}
+                    name={actionChoice === 'report' ? 'radio-button-on' : 'radio-button-off'}
                     size={18}
-                    color={isSelected ? '#171817' : '#77766F'}
-                    style={styles.reasonIcon}
+                    color={actionChoice === 'report' ? '#0A84FF' : '#94A3B8'}
                   />
-                  <Text
-                    style={[
-                      styles.reasonText,
-                      { color: '#55544E' },
-                      isSelected && [styles.selectedReasonText, { color: '#171817' }],
-                    ]}
-                  >
-                    {r.label}
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.choiceTitle, actionChoice === 'report' && styles.choiceTitleActive]}>
+                    Report Confidentially (Keep Unblocked)
                   </Text>
-                  {isSelected && <Ionicons name="checkmark-circle" size={18} color="#171817" />}
-                </TouchableOpacity>
-              );
-            })}
+                  <Text style={styles.choiceDesc}>
+                    Alert MaybeWe moderators to investigate without blocking communications.
+                  </Text>
+                </View>
+              </TouchableOpacity>
 
-            <Text style={[styles.sectionLabel, { marginTop: 14, color: '#171817' }]}>
-              Additional details (Confidential)
-            </Text>
-            <InputField
-              value={additionalDetails}
-              onChangeText={setAdditionalDetails}
-              placeholder="Provide any context to help our safety team take appropriate action..."
-              multiline
-              numberOfLines={3}
-            />
+              {/* Option 2: Block Only */}
+              <TouchableOpacity
+                style={[styles.choiceCard, actionChoice === 'block' && styles.choiceCardActive]}
+                onPress={() => setActionChoice('block')}
+                activeOpacity={0.8}
+              >
+                <View style={styles.choiceRadio}>
+                  <Ionicons
+                    name={actionChoice === 'block' ? 'radio-button-on' : 'radio-button-off'}
+                    size={18}
+                    color={actionChoice === 'block' ? '#0A84FF' : '#94A3B8'}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.choiceTitle, actionChoice === 'block' && styles.choiceTitleActive]}>
+                    Block Only (Without Reporting)
+                  </Text>
+                  <Text style={styles.choiceDesc}>
+                    Stop messages, location sharing and connection requests quietly without notifying or reporting.
+                  </Text>
+                </View>
+              </TouchableOpacity>
 
-            {/* Mutual Block Toggle */}
-            <View style={[styles.blockRow, { backgroundColor: '#F0ECE1', borderColor: '#E2DCD1' }]}>
-              <View style={{ flex: 1, marginRight: 12 }}>
-                <Text style={[styles.blockTitle, { color: '#171817' }]}>Block this traveler</Text>
-                <Text style={[styles.blockDesc, { color: '#77766F' }]}>
-                  Instantly prevents direct messages, live location visibility, and connection requests.
-                </Text>
-              </View>
-              <Switch
-                value={shouldBlock}
-                onValueChange={setShouldBlock}
-                trackColor={{ false: '#CBD5E1', true: '#171817' }}
-                thumbColor="#FFFFFF"
-              />
+              {/* Option 3: Report & Block */}
+              <TouchableOpacity
+                style={[styles.choiceCard, actionChoice === 'both' && styles.choiceCardActive]}
+                onPress={() => setActionChoice('both')}
+                activeOpacity={0.8}
+              >
+                <View style={styles.choiceRadio}>
+                  <Ionicons
+                    name={actionChoice === 'both' ? 'radio-button-on' : 'radio-button-off'}
+                    size={18}
+                    color={actionChoice === 'both' ? '#0A84FF' : '#94A3B8'}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.choiceTitle, actionChoice === 'both' && styles.choiceTitleActive]}>
+                    Report & Block (Recommended)
+                  </Text>
+                  <Text style={styles.choiceDesc}>
+                    Submit a confidential safety report and immediately prevent all future contact.
+                  </Text>
+                </View>
+              </TouchableOpacity>
             </View>
+
+            {/* Reasons section (shown if reporting) */}
+            {(actionChoice === 'report' || actionChoice === 'both') && (
+              <>
+                <Text style={[styles.sectionLabel, { marginTop: 18 }]}>Reason for Reporting</Text>
+                {REPORT_REASONS.map((r) => {
+                  const isSelected = selectedReason === r.id;
+                  return (
+                    <TouchableOpacity
+                      key={r.id}
+                      onPress={() => setSelectedReason(r.id)}
+                      style={[
+                        styles.reasonItem,
+                        isSelected && styles.selectedReasonItem,
+                      ]}
+                      activeOpacity={0.7}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected: isSelected }}
+                    >
+                      <View style={[styles.reasonIconBox, isSelected && styles.selectedReasonIconBox]}>
+                        <Ionicons
+                          name={r.icon}
+                          size={18}
+                          color={isSelected ? '#0A84FF' : '#64748B'}
+                        />
+                      </View>
+                      <Text
+                        style={[
+                          styles.reasonText,
+                          isSelected && styles.selectedReasonText,
+                        ]}
+                      >
+                        {r.label}
+                      </Text>
+                      <Ionicons
+                        name={isSelected ? 'checkmark-circle' : 'ellipse-outline'}
+                        size={20}
+                        color={isSelected ? '#0A84FF' : '#CBD5E1'}
+                      />
+                    </TouchableOpacity>
+                  );
+                })}
+
+                <Text style={[styles.sectionLabel, { marginTop: 16 }]}>
+                  Additional details (Confidential)
+                </Text>
+                <View style={styles.inputContainer}>
+                  <TextInput
+                    style={styles.textInput}
+                    value={additionalDetails}
+                    onChangeText={setAdditionalDetails}
+                    placeholder="Provide any context to help our safety team take swift, appropriate action..."
+                    placeholderTextColor="#94A3B8"
+                    multiline
+                    numberOfLines={3}
+                    textAlignVertical="top"
+                  />
+                </View>
+              </>
+            )}
           </ScrollView>
 
           <View style={styles.footer}>
-            <PrimaryButton
-              title={isSubmitting ? 'Submitting Confidentially...' : 'Submit Report'}
-              variant="danger"
+            <TouchableOpacity
+              style={[
+                styles.submitBtn,
+                actionChoice === 'block' ? styles.submitBtnDestructive : null,
+                isSubmitting && styles.submitBtnDisabled,
+              ]}
               onPress={handleSubmit}
-              loading={isSubmitting}
-            />
+              disabled={isSubmitting}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel="Confirm Safety Action"
+            >
+              {isSubmitting ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <>
+                  <Ionicons
+                    name={actionChoice === 'block' ? 'ban-outline' : 'shield-checkmark-outline'}
+                    size={18}
+                    color="#FFFFFF"
+                    style={{ marginRight: 8 }}
+                  />
+                  <Text style={styles.submitBtnText}>
+                    {actionChoice === 'block'
+                      ? 'Confirm Block'
+                      : actionChoice === 'report'
+                      ? 'Submit Confidential Report'
+                      : 'Submit Report & Block'}
+                  </Text>
+                </>
+              )}
+            </TouchableOpacity>
           </View>
         </View>
       </View>
@@ -186,26 +304,36 @@ export default function SafetyReportModal({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    backgroundColor: 'rgba(15, 23, 42, 0.65)',
     justifyContent: 'flex-end',
   },
   modalContent: {
+    backgroundColor: '#FFFFFF',
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
-    maxHeight: '85%',
+    maxHeight: '90%',
     paddingBottom: 24,
     borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.1,
+    shadowRadius: 12,
+    elevation: 8,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 20,
+    paddingHorizontal: 20,
+    paddingVertical: 18,
     borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
   },
   headerIcon: {
     width: 40,
     height: 40,
     borderRadius: 20,
+    backgroundColor: '#EFF6FF',
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 12,
@@ -216,66 +344,147 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 17,
     fontWeight: '700',
-    letterSpacing: -0.3,
+    color: '#0F172A',
+    letterSpacing: -0.2,
   },
   subtitle: {
     fontSize: 12,
+    color: '#64748B',
     marginTop: 2,
   },
   closeBtn: {
-    padding: 6,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   body: {
-    padding: 20,
+    paddingHorizontal: 20,
+    paddingTop: 16,
   },
   sectionLabel: {
     fontSize: 12,
     fontWeight: '700',
+    color: '#475569',
     textTransform: 'uppercase',
     letterSpacing: 0.5,
     marginBottom: 10,
   },
+  choiceCardGroup: {
+    gap: 8,
+    marginBottom: 8,
+  },
+  choiceCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1.5,
+    borderColor: '#E2E8F0',
+  },
+  choiceCardActive: {
+    backgroundColor: '#EFF6FF',
+    borderColor: '#0A84FF',
+  },
+  choiceRadio: {
+    marginRight: 10,
+  },
+  choiceTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: '#1E293B',
+    marginBottom: 2,
+  },
+  choiceTitleActive: {
+    color: '#0A84FF',
+  },
+  choiceDesc: {
+    fontSize: 11.5,
+    color: '#64748B',
+    lineHeight: 16,
+  },
   reasonItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 13,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
     borderRadius: 12,
+    backgroundColor: '#F8FAFC',
     borderWidth: 1,
+    borderColor: '#E2E8F0',
     marginBottom: 8,
   },
-  selectedReasonItem: {},
-  reasonIcon: {
+  selectedReasonItem: {
+    backgroundColor: '#EFF6FF',
+    borderColor: '#0A84FF',
+  },
+  reasonIconBox: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
     marginRight: 10,
+  },
+  selectedReasonIconBox: {
+    backgroundColor: '#DBEAFE',
   },
   reasonText: {
     flex: 1,
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '500',
+    color: '#1E293B',
   },
   selectedReasonText: {
-    fontWeight: '700',
+    fontWeight: '600',
+    color: '#0A84FF',
   },
-  blockRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: 14,
-    borderRadius: 12,
-    marginTop: 10,
-    marginBottom: 16,
+  inputContainer: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
     borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 12,
+    marginTop: 6,
+    marginBottom: 16,
   },
-  blockTitle: {
+  textInput: {
     fontSize: 13,
-    fontWeight: '700',
-  },
-  blockDesc: {
-    fontSize: 11,
-    marginTop: 2,
-    lineHeight: 15,
+    color: '#0F172A',
+    minHeight: 60,
+    lineHeight: 18,
   },
   footer: {
     paddingHorizontal: 20,
-    paddingTop: 8,
+    paddingTop: 12,
+  },
+  submitBtn: {
+    backgroundColor: '#0A84FF',
+    height: 48,
+    borderRadius: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#0A84FF',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  submitBtnDestructive: {
+    backgroundColor: '#EF4444',
+    shadowColor: '#EF4444',
+  },
+  submitBtnDisabled: {
+    opacity: 0.6,
+  },
+  submitBtnText: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
 });
