@@ -15,6 +15,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { COLORS, RADII, SHADOWS, FONTS, PALETTE } from '../lib/theme.js';
 import { useTheme } from '../lib/themeContext.jsx';
+import Avatar from './ui/Avatar.jsx';
 import {
   getUserPrivacySettings,
   updateUserPrivacySettings,
@@ -29,11 +30,12 @@ export default function PrivacySettingsModal({
   visible,
   onClose,
   userId = 'user-demo-priya',
+  initialTab = 'privacy',
 }) {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
 
-  const [activeTab, setActiveTab] = useState('privacy'); // 'privacy' | 'notifications' | 'safety'
+  const [activeTab, setActiveTab] = useState(initialTab); // 'privacy' | 'notifications' | 'safety'
   const [privacySettings, setPrivacySettings] = useState(DEFAULT_PRIVACY_SETTINGS);
   const [notifPreferences, setNotifPreferences] = useState(DEFAULT_NOTIFICATION_PREFERENCES);
   const [blockedUsers, setBlockedUsers] = useState([]);
@@ -41,9 +43,12 @@ export default function PrivacySettingsModal({
 
   useEffect(() => {
     if (visible) {
+      if (initialTab) {
+        setActiveTab(initialTab);
+      }
       loadData();
     }
-  }, [visible, userId]);
+  }, [visible, userId, initialTab]);
 
   const loadData = async () => {
     try {
@@ -72,12 +77,34 @@ export default function PrivacySettingsModal({
     await updateUserNotificationPreferences(userId, updated);
   };
 
-  const handleUnblock = async (blockedUserId) => {
-    const res = await unblockUser(userId, blockedUserId);
-    if (res.success) {
-      setBlockedUsers((prev) => prev.filter((u) => u.blocked_user_id !== blockedUserId));
-      Alert.alert('User Unblocked', 'You have removed this traveler from your block list.');
-    }
+  const handleUnblock = (blockedEntry) => {
+    const blockedUserId = blockedEntry.blocked_user_id;
+    const travelerName = blockedEntry.user?.name || `Traveler ${blockedUserId?.slice(0, 6)}`;
+
+    Alert.alert(
+      'Unblock Traveler?',
+      `Are you sure you want to unblock ${travelerName}? They will be able to message you and view shared circles again.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Unblock',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              const res = await unblockUser(userId, blockedUserId);
+              if (res.success) {
+                setBlockedUsers((prev) => prev.filter((u) => u.blocked_user_id !== blockedUserId));
+                Alert.alert('Traveler Unblocked', `${travelerName} has been removed from your block list.`);
+              } else {
+                Alert.alert('Unblock Failed', res.error || 'Could not unblock traveler.');
+              }
+            } catch (err) {
+              Alert.alert('Unblock Failed', err.message || 'Could not unblock traveler.');
+            }
+          },
+        },
+      ]
+    );
   };
 
   return (
@@ -103,14 +130,14 @@ export default function PrivacySettingsModal({
           <View style={styles.headerRow}>
             <View>
               <View style={styles.eyebrowRow}>
-                <Ionicons name="shield-checkmark" size={12} color="#C8B27A" style={{ marginRight: 5 }} />
+                <Ionicons name="shield-checkmark" size={13} color="#0A84FF" style={{ marginRight: 5 }} />
                 <Text style={styles.eyebrowText}>TRAVELER SAFETY & CONTROLS</Text>
               </View>
               <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>Privacy & Preferences</Text>
             </View>
             <TouchableOpacity
               onPress={onClose}
-              style={[styles.closeBtn, { backgroundColor: isDark ? '#262624' : '#EAE6DC' }]}
+              style={[styles.closeBtn, { backgroundColor: isDark ? '#1E293B' : '#F1F5F9' }]}
               activeOpacity={0.7}
             >
               <Ionicons name="close" size={18} color={colors.textPrimary} />
@@ -163,8 +190,8 @@ export default function PrivacySettingsModal({
                     <Switch
                       value={privacySettings.discovery_visibility}
                       onValueChange={(val) => handleUpdatePrivacy('discovery_visibility', val)}
-                      trackColor={{ false: '#918E87', true: '#B99A5E' }}
-                      thumbColor="#FAF8F3"
+                      trackColor={{ false: '#CBD5E1', true: '#93C5FD' }}
+                      thumbColor={privacySettings.discovery_visibility ? '#0A84FF' : '#F8FAFC'}
                     />
                   </View>
                 </View>
@@ -193,11 +220,11 @@ export default function PrivacySettingsModal({
                           <Ionicons
                             name={isSel ? 'radio-button-on' : 'radio-button-off'}
                             size={18}
-                            color={isSel ? '#B99A5E' : '#918E87'}
+                            color={isSel ? '#0A84FF' : '#94A3B8'}
                             style={{ marginRight: 10 }}
                           />
                           <View style={{ flex: 1 }}>
-                            <Text style={[styles.optionLabel, isSel && { color: '#B99A5E', fontWeight: '700' }]}>
+                            <Text style={[styles.optionLabel, isSel && { color: '#0A84FF', fontWeight: '700' }]}>
                               {opt.label}
                             </Text>
                             <Text style={[styles.optionDesc, { color: colors.textSecondary }]}>{opt.desc}</Text>
@@ -232,11 +259,11 @@ export default function PrivacySettingsModal({
                           <Ionicons
                             name={isSel ? 'radio-button-on' : 'radio-button-off'}
                             size={18}
-                            color={isSel ? '#B99A5E' : '#918E87'}
+                            color={isSel ? '#0A84FF' : '#94A3B8'}
                             style={{ marginRight: 10 }}
                           />
                           <View style={{ flex: 1 }}>
-                            <Text style={[styles.optionLabel, isSel && { color: '#B99A5E', fontWeight: '700' }]}>
+                            <Text style={[styles.optionLabel, isSel && { color: '#0A84FF', fontWeight: '700' }]}>
                               {opt.label}
                             </Text>
                             <Text style={[styles.optionDesc, { color: colors.textSecondary }]}>{opt.desc}</Text>
@@ -270,11 +297,11 @@ export default function PrivacySettingsModal({
                           <Ionicons
                             name={isSel ? 'radio-button-on' : 'radio-button-off'}
                             size={18}
-                            color={isSel ? '#B99A5E' : '#918E87'}
+                            color={isSel ? '#0A84FF' : '#94A3B8'}
                             style={{ marginRight: 10 }}
                           />
                           <View style={{ flex: 1 }}>
-                            <Text style={[styles.optionLabel, isSel && { color: '#B99A5E', fontWeight: '700' }]}>
+                            <Text style={[styles.optionLabel, isSel && { color: '#0A84FF', fontWeight: '700' }]}>
                               {opt.label}
                             </Text>
                             <Text style={[styles.optionDesc, { color: colors.textSecondary }]}>{opt.desc}</Text>
@@ -313,8 +340,8 @@ export default function PrivacySettingsModal({
                         <Switch
                           value={notifPreferences[item.key]}
                           onValueChange={() => handleToggleNotif(item.key)}
-                          trackColor={{ false: '#918E87', true: '#B99A5E' }}
-                          thumbColor="#FAF8F3"
+                          trackColor={{ false: '#CBD5E1', true: '#93C5FD' }}
+                          thumbColor={notifPreferences[item.key] ? '#0A84FF' : '#F8FAFC'}
                         />
                       </View>
                     ))}
@@ -334,7 +361,7 @@ export default function PrivacySettingsModal({
 
                   {blockedUsers.length === 0 ? (
                     <View style={styles.emptyBlocked}>
-                      <Ionicons name="shield-outline" size={28} color="#C8B27A" style={{ marginBottom: 8 }} />
+                      <Ionicons name="shield-outline" size={28} color="#0A84FF" style={{ marginBottom: 8 }} />
                       <Text style={[styles.emptyBlockedTitle, { color: colors.textPrimary }]}>No Blocked Travelers</Text>
                       <Text style={[styles.emptyBlockedDesc, { color: colors.textSecondary }]}>
                         Your travel circle is in good standing. If anyone behaves inappropriately, you can block them from their profile or chat.
@@ -342,25 +369,41 @@ export default function PrivacySettingsModal({
                     </View>
                   ) : (
                     <View style={{ marginTop: 12 }}>
-                      {blockedUsers.map((b) => (
-                        <View key={b.id || b.blocked_user_id} style={styles.blockedItemRow}>
-                          <View style={{ flex: 1 }}>
-                            <Text style={[styles.blockedName, { color: colors.textPrimary }]}>
-                              User ID: {b.blocked_user_id?.slice(0, 16)}...
-                            </Text>
-                            <Text style={[styles.blockedDate, { color: colors.textSecondary }]}>
-                              Blocked {new Date(b.created_at).toLocaleDateString()}
-                            </Text>
+                      {blockedUsers.map((b) => {
+                        const travelerName = b.user?.name || `Traveler ${b.blocked_user_id?.slice(0, 6)}`;
+                        const isVerified = b.user?.verification_status === 'verified';
+                        return (
+                          <View key={b.id || b.blocked_user_id} style={styles.blockedItemRow}>
+                            <Avatar
+                              uri={b.user?.avatar_url || null}
+                              name={travelerName}
+                              size={40}
+                            />
+                            <View style={{ flex: 1, marginLeft: 12 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                                <Text style={[styles.blockedName, { color: colors.textPrimary }]} numberOfLines={1}>
+                                  {travelerName}
+                                </Text>
+                                {isVerified && (
+                                  <Ionicons name="checkmark-circle" size={14} color="#0A84FF" style={{ marginLeft: 4 }} />
+                                )}
+                              </View>
+                              <Text style={[styles.blockedDate, { color: colors.textSecondary }]}>
+                                Blocked {new Date(b.created_at).toLocaleDateString()}
+                              </Text>
+                            </View>
+                            <TouchableOpacity
+                              onPress={() => handleUnblock(b)}
+                              style={styles.unblockBtn}
+                              activeOpacity={0.7}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Unblock ${travelerName}`}
+                            >
+                              <Text style={styles.unblockText}>Unblock</Text>
+                            </TouchableOpacity>
                           </View>
-                          <TouchableOpacity
-                            onPress={() => handleUnblock(b.blocked_user_id)}
-                            style={styles.unblockBtn}
-                            activeOpacity={0.7}
-                          >
-                            <Text style={styles.unblockText}>Unblock</Text>
-                          </TouchableOpacity>
-                        </View>
-                      ))}
+                        );
+                      })}
                     </View>
                   )}
                 </View>
@@ -407,7 +450,7 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.bold,
     fontSize: 10,
     letterSpacing: 1.1,
-    color: '#B99A5E',
+    color: '#0A84FF',
   },
   headerTitle: {
     fontFamily: FONTS.bold,
@@ -435,17 +478,18 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: 16,
     borderWidth: 1,
+    backgroundColor: '#F8FAFC',
   },
   tabItemActive: {
-    backgroundColor: '#171817',
-    borderColor: '#171817',
+    backgroundColor: '#0A84FF',
+    borderColor: '#0A84FF',
   },
   tabLabel: {
     fontFamily: FONTS.medium,
     fontSize: 12,
   },
   tabLabelActive: {
-    color: '#FAF8F3',
+    color: '#FFFFFF',
     fontWeight: '700',
   },
   scrollContent: {
@@ -485,10 +529,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     padding: 12,
     borderRadius: 12,
-    backgroundColor: 'rgba(185, 154, 94, 0.05)',
+    backgroundColor: '#F8FAFC',
   },
   optionRowSelected: {
-    backgroundColor: 'rgba(185, 154, 94, 0.14)',
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
   },
   optionLabel: {
     fontFamily: FONTS.semiBold,
@@ -552,7 +598,9 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   unblockBtn: {
-    backgroundColor: 'rgba(185, 154, 94, 0.15)',
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 10,
@@ -560,6 +608,6 @@ const styles = StyleSheet.create({
   unblockText: {
     fontFamily: FONTS.bold,
     fontSize: 11,
-    color: '#B99A5E',
+    color: '#0A84FF',
   },
 });

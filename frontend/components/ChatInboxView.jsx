@@ -26,6 +26,7 @@ import { fetchConversations, searchConversations, markConversationRead } from '.
 import { getUnreadNotificationsCount } from '../lib/notifications.js';
 import NotificationCenterModal from './NotificationCenterModal.jsx';
 import MaybeWeBrandLogo from './ui/MaybeWeBrandLogo.jsx';
+import Avatar from './ui/Avatar';
 import { FONTS, RADII, SHADOWS } from '../lib/theme';
 import { useAuth } from '../lib/authContext';
 import { useTheme } from '../lib/themeContext';
@@ -294,15 +295,11 @@ export default function ChatInboxView({
                 >
                   {/* Left Avatar */}
                   <View style={styles.avatarWrapper}>
-                    <Image
-                      source={{
-                        uri:
-                          item.avatar_url ||
-                          (isGroup
-                            ? 'https://images.unsplash.com/photo-1512343879784-a960bf40e7f2?w=500'
-                            : 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500'),
-                      }}
-                      style={styles.avatarImage}
+                    <Avatar
+                      uri={item.avatar_url || null}
+                      name={item.name || (isGroup ? 'Group' : 'Traveler')}
+                      size={52}
+                      ringVariant="none"
                     />
                     {/* Real Online Dot if authenticated presence is active */}
                     {isOnline && <View style={styles.onlineBadgeDot} />}

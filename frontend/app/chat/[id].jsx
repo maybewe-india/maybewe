@@ -20,6 +20,8 @@ import {
   ImageBackground,
   Modal,
   AppState,
+  ActivityIndicator,
+  Keyboard,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as ImagePicker from 'expo-image-picker';
@@ -58,9 +60,12 @@ import {
   deleteChatMessage,
   markConversationRead,
   ALLOWED_REACTIONS,
+  getStoredGroups,
 } from '../../lib/groupChat';
 import { getMessages, sendMessage, subscribeToMessages } from '../../lib/messages';
 import { scanMessageForSafety } from '../../lib/safety';
+import { getUserProfileById } from '../../lib/social';
+import { isUserBlocked } from '../../lib/safetyBlocks';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 const HERO_IMAGE = require('../../assets/images/dest_ladakh.jpg');
@@ -80,6 +85,7 @@ export default function ChatScreen() {
     matchId: paramMatchId,
     chatGroupId: paramChatGroupId,
     partnerId: paramPartnerId,
+    tripId: paramTripId,
   } = useLocalSearchParams();
 
   const { session, user, profile } = useAuth();
@@ -111,47 +117,90 @@ export default function ChatScreen() {
   const [featureNotice, setFeatureNotice] = useState(null); // { visible: boolean, type: string }
 
   const flatListRef = useRef(null);
+  const inputRef = useRef(null);
+  const isSendingRef = useRef(false);
+  const [isSending, setIsSending] = useState(false);
 
   const currentUserId = user?.id || session?.user?.id || profile?.id || (!isSupabaseConfigured ? 'user-demo-priya' : null);
   const currentUserName = profile?.name || user?.user_metadata?.name || 'Explorer';
-  const currentUserAvatar = profile?.avatar_url || user?.user_metadata?.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500';
+  const currentUserAvatar = profile?.avatar_url || user?.user_metadata?.avatar_url || null;
 
   const [groupMetadata, setGroupMetadata] = useState(null);
   const [groupMembersCount, setGroupMembersCount] = useState(0);
+  const [resolvedPartnerId, setResolvedPartnerId] = useState(null);
+  const [partnerProfile, setPartnerProfile] = useState(null);
+  const [isLoadingChat, setIsLoadingChat] = useState(true);
+  const [chatLoadError, setChatLoadError] = useState(null);
+  const [isBlocked, setIsBlocked] = useState(false);
+  const [chatOptionsVisible, setChatOptionsVisible] = useState(false);
+  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
 
   const resolvedId = Array.isArray(conversationId) ? conversationId[0] : (conversationId || 'group-goa-circle');
-  const isGroupChat =
+
+  // Unified Chat Engine flag: all chat_groups (direct or group) and demo groups use the unified service
+  const isUnifiedChatGroup = Boolean(
+    paramChatGroupId ||
     resolvedId.startsWith('group-') ||
     resolvedId.startsWith('direct-') ||
+    (groupMetadata && groupMetadata.id) ||
+    !paramMatchId
+  );
+
+  // UI layout flag: distinguishes visual appearance (circle with member count vs 1:1 direct traveler)
+  const isGroupChat =
+    (resolvedId.startsWith('group-') && !resolvedId.startsWith('group-direct-')) ||
     isGroup === true ||
     isGroup === 'true' ||
-    Boolean(paramChatGroupId) ||
     Boolean(groupMetadata && groupMetadata.is_direct === false);
 
-  // Resolve real chat_groups metadata & participant count from Supabase when opening by UUID
+  // Resolve real chat_groups metadata & participant count from Supabase or local storage
   useEffect(() => {
     let active = true;
     const lookupId = paramChatGroupId && isValidUUID(paramChatGroupId) ? paramChatGroupId : resolvedId;
-    if (!isSupabaseConfigured || !isValidUUID(lookupId) || paramMatchId) return undefined;
+    if (paramMatchId) return undefined;
 
     (async () => {
       try {
-        const { data: grp } = await supabase
-          .from('chat_groups')
-          .select('id, name, description, avatar_url, trip_id, is_direct, creator_id')
-          .eq('id', lookupId)
-          .maybeSingle();
+        if (isSupabaseConfigured && isValidUUID(lookupId)) {
+          const { data: grp } = await supabase
+            .from('chat_groups')
+            .select('id, name, description, avatar_url, trip_id, is_direct, creator_id')
+            .eq('id', lookupId)
+            .maybeSingle();
 
-        if (!active || !grp) return;
+          if (!active || !grp) return;
 
-        const { data: mems } = await supabase
-          .from('chat_group_members')
-          .select('user_id, role')
-          .eq('group_id', grp.id);
+          const { data: mems } = await supabase
+            .from('chat_group_members')
+            .select('user_id, role')
+            .eq('group_id', grp.id);
 
-        if (!active) return;
-        setGroupMetadata(grp);
-        setGroupMembersCount(Array.isArray(mems) ? mems.length : 0);
+          if (!active) return;
+          setGroupMetadata(grp);
+          setGroupMembersCount(Array.isArray(mems) ? mems.length : 0);
+
+          if (grp.is_direct && Array.isArray(mems)) {
+            const partnerMem = mems.find((m) => m.user_id !== currentUserId);
+            if (partnerMem?.user_id) {
+              setResolvedPartnerId(partnerMem.user_id);
+            }
+          }
+        } else if (!isSupabaseConfigured || !isValidUUID(lookupId)) {
+          const groups = await getStoredGroups();
+          const match = Array.isArray(groups) ? groups.find((g) => g.id === lookupId) : null;
+          if (active && match) {
+            setGroupMetadata(match);
+            if (Array.isArray(match.members)) {
+              setGroupMembersCount(match.members.length);
+              if (match.is_direct) {
+                const partnerMem = match.members.find((m) => m.user_id !== currentUserId);
+                if (partnerMem?.user_id) {
+                  setResolvedPartnerId(partnerMem.user_id);
+                }
+              }
+            }
+          }
+        }
       } catch (err) {
         console.warn('Error loading chat group metadata:', err);
       }
@@ -172,24 +221,147 @@ export default function ChatScreen() {
     ? paramMatchId
     : (!isGroupChat && isValidUUID(resolvedId) ? resolvedId : (!isSupabaseConfigured && !isGroupChat ? resolvedId : null));
 
-  const targetUserId = (paramPartnerId && isValidUUID(paramPartnerId))
-    ? paramPartnerId
+  const normalizedParamPartnerId = Array.isArray(paramPartnerId) ? paramPartnerId[0] : paramPartnerId;
+
+  // Resolve real partner user ID from Supabase matches when direct chat is opened without partnerId param
+  useEffect(() => {
+    let active = true;
+    if (isGroupChat || normalizedParamPartnerId || !isSupabaseConfigured || !currentUserId || !isValidUUID(targetMatchId)) {
+      return undefined;
+    }
+    (async () => {
+      try {
+        const { data } = await supabase
+          .from('matches')
+          .select('user_a_id, user_b_id')
+          .eq('id', targetMatchId)
+          .maybeSingle();
+        if (!active || !data) return;
+        const otherId = data.user_a_id === currentUserId ? data.user_b_id : data.user_a_id;
+        if (otherId) setResolvedPartnerId(otherId);
+      } catch {}
+    })();
+    return () => {
+      active = false;
+    };
+  }, [isGroupChat, normalizedParamPartnerId, currentUserId, targetMatchId]);
+
+  const effectivePartnerId = !isGroupChat
+    ? (normalizedParamPartnerId ||
+      resolvedPartnerId ||
+      (!isGroupChat && isValidUUID(resolvedId) ? resolvedId : null) ||
+      (!isSupabaseConfigured &&
+      resolvedId &&
+      resolvedId !== 'new' &&
+      !resolvedId.startsWith('group-') &&
+      !resolvedId.startsWith('direct-')
+        ? resolvedId
+        : null))
     : null;
 
-  const displayName = groupMetadata?.name || partnerName || (isGroupChat ? 'Trip Group Chat' : 'Direct Chat');
-  const displayAvatar = groupMetadata?.avatar_url || partnerAvatar || (isGroupChat ? 'https://images.unsplash.com/photo-1512343879784-a960bf40e7f2?w=500' : 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500');
-  const displayDestination = destination || (groupMembersCount > 0 ? `${groupMembersCount} ${groupMembersCount === 1 ? 'participant' : 'participants'}` : 'Trip Circle');
+  const blockTargetUserId = effectivePartnerId;
+  const targetUserId = (blockTargetUserId && isValidUUID(blockTargetUserId))
+    ? blockTargetUserId
+    : null;
+
+  // Fetch partner profile from authoritative users table if in direct chat
+  useEffect(() => {
+    let active = true;
+    if (isGroupChat || !effectivePartnerId) {
+      setPartnerProfile(null);
+      return undefined;
+    }
+
+    (async () => {
+      try {
+        const p = await getUserProfileById(effectivePartnerId);
+        if (active && p) {
+          setPartnerProfile(p);
+        }
+      } catch (err) {
+        console.warn('Error fetching partner profile in chat:', err);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [isGroupChat, effectivePartnerId]);
+
+  // Direct chat menu action items for in-app bottom sheet
+  const directChatOptions = [
+    {
+      id: 'block',
+      text: 'Block Traveler',
+      style: 'destructive',
+      onPress: () => {
+        setChatOptionsVisible(false);
+        setReportModalVisible(true);
+      },
+    },
+  ];
+
+  const targetTripId = (paramTripId && String(paramTripId).trim() !== '' ? String(paramTripId) : null) ||
+    groupMetadata?.trip_id ||
+    (resolvedId === 'group-goa-circle' ? 'trip-demo-goa' : null) ||
+    null;
+
+  const displayName = !isGroupChat
+    ? (partnerProfile?.name || partnerName || groupMetadata?.name || 'Traveler')
+    : (groupMetadata?.name || partnerName || 'Trip Group Chat');
+
+  // Load real avatar from profile, or null to trigger clean default initials avatar (never a random Unsplash person)
+  const displayAvatar = !isGroupChat
+    ? (partnerProfile?.avatar_url || partnerAvatar || groupMetadata?.avatar_url || null)
+    : (groupMetadata?.avatar_url || partnerAvatar || null);
+
+  const isPartnerVerified = !isGroupChat
+    ? Boolean(partnerProfile?.is_verified || partnerVerified === 'true' || partnerVerified === true)
+    : false;
+
+  // Direct chat: show the actual person's name only! Never display unverified destinations or fake travel-match labels
+  const headerSubtitle = isGroupChat
+    ? (groupMembersCount > 0
+        ? `${groupMembersCount} ${groupMembersCount === 1 ? 'member' : 'members'}`
+        : (groupMetadata?.destination || null))
+    : null;
+
+  // Verify mutual block barrier between travelers
+  useEffect(() => {
+    let active = true;
+    if (!currentUserId || !blockTargetUserId) {
+      setIsBlocked(false);
+      return undefined;
+    }
+    (async () => {
+      try {
+        const blocked = await isUserBlocked(currentUserId, blockTargetUserId);
+        if (active) setIsBlocked(blocked);
+      } catch {
+        if (active) setIsBlocked(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [currentUserId, blockTargetUserId]);
 
   // Load chat history & initialize realtime subscription
   const loadChat = useCallback(async () => {
     try {
-      if (isGroupChat || resolvedId.startsWith('direct-')) {
+      setIsLoadingChat((prev) => (messages.length === 0 ? true : prev));
+      setChatLoadError(null);
+      if (isUnifiedChatGroup) {
         const history = await fetchGroupMessages(resolvedId);
-        setMessages(history);
+        if (Array.isArray(history)) {
+          setMessages(history);
+        }
         await markConversationRead(resolvedId, currentUserId);
       } else {
         const legacyHistory = await getMessages(resolvedId);
-        setMessages(legacyHistory);
+        if (Array.isArray(legacyHistory)) {
+          setMessages(legacyHistory);
+        }
       }
 
       // Check active live location session
@@ -202,8 +374,11 @@ export default function ChatScreen() {
       setActiveLiveSession(activeSess);
     } catch (err) {
       console.warn('Error loading chat:', err);
+      setChatLoadError('Unable to load conversation. Please check your connection.');
+    } finally {
+      setIsLoadingChat(false);
     }
-  }, [resolvedId, isGroupChat, currentUserId, targetChatGroupId, targetMatchId, targetUserId]);
+  }, [resolvedId, isUnifiedChatGroup, currentUserId, targetChatGroupId, targetMatchId, targetUserId]);
 
   const loadChatRef = useRef(loadChat);
   loadChatRef.current = loadChat;
@@ -215,7 +390,7 @@ export default function ChatScreen() {
     loadChatRef.current();
 
     // Subscribe to Realtime messages and reactions
-    if (isGroupChat || resolvedId.startsWith('direct-')) {
+    if (isUnifiedChatGroup) {
       cleanup = subscribeToChatGroup(resolvedId, {
         onNewMessage: (newMsg) => {
           if (!isMounted) return;
@@ -285,14 +460,14 @@ export default function ChatScreen() {
       isMounted = false;
       cleanup();
       // Update read status upon leaving the chat
-      if (isGroupChat || resolvedId.startsWith('direct-')) {
+      if (isUnifiedChatGroup) {
         markConversationRead(resolvedId, currentUserId);
         if (paramChatGroupId && paramChatGroupId !== resolvedId) {
           markConversationRead(paramChatGroupId, currentUserId);
         }
       }
     };
-  }, [resolvedId, isGroupChat]);
+  }, [resolvedId, isUnifiedChatGroup]);
 
   // App foreground/background transition handler: re-synchronize live location & chat on return
   useEffect(() => {
@@ -305,6 +480,35 @@ export default function ChatScreen() {
     return () => {
       if (sub && typeof sub.remove === 'function') {
         sub.remove();
+      }
+    };
+  }, []);
+
+  // Keyboard show and hide listeners to guarantee latest messages remain visible
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+
+    const onShow = () => {
+      setIsKeyboardVisible(true);
+      setTimeout(() => {
+        flatListRef.current?.scrollToEnd({ animated: true });
+      }, 50);
+    };
+
+    const onHide = () => {
+      setIsKeyboardVisible(false);
+    };
+
+    const showSub = Keyboard.addListener(showEvent, onShow);
+    const hideSub = Keyboard.addListener(hideEvent, onHide);
+
+    return () => {
+      if (showSub && typeof showSub.remove === 'function') {
+        showSub.remove();
+      }
+      if (hideSub && typeof hideSub.remove === 'function') {
+        hideSub.remove();
       }
     };
   }, []);
@@ -322,16 +526,20 @@ export default function ChatScreen() {
 
   // Send message
   const handleSend = async () => {
-    if (!inputText.trim()) return;
-
+    if (isSendingRef.current) return;
     const content = inputText.trim();
+    if (!content) return;
+
+    isSendingRef.current = true;
+    setIsSending(true);
     const replyParent = replyingTo;
-    setInputText('');
-    setReplyingTo(null);
-    setSafetyAlertReason(null);
 
     try {
-      if (isGroupChat || resolvedId.startsWith('direct-')) {
+      if (isBlocked) {
+        Alert.alert('Restricted', 'You have blocked this traveler. Unblock in Account Settings to send messages.');
+        return;
+      }
+      if (isUnifiedChatGroup) {
         const res = await sendChatMessage({
           groupId: resolvedId,
           senderId: currentUserId,
@@ -343,6 +551,10 @@ export default function ChatScreen() {
         });
 
         if (res?.success && res.data) {
+          // Clear input and state only after message-send operation succeeds
+          setInputText('');
+          setReplyingTo(null);
+          setSafetyAlertReason(null);
           setMessages((prev) => {
             if (prev.some((m) => m.id === res.data.id)) return prev;
             return [...prev, res.data];
@@ -351,10 +563,6 @@ export default function ChatScreen() {
             flatListRef.current?.scrollToEnd({ animated: true });
           }, 100);
         } else {
-          // Restore input and reply parent
-          setInputText(content);
-          if (replyParent) setReplyingTo(replyParent);
-
           if (res?.isVerificationRequired) {
             Alert.alert(
               'Identity Verification Required',
@@ -379,6 +587,10 @@ export default function ChatScreen() {
         });
 
         if (res?.success && res.data) {
+          // Clear input and state only after message-send operation succeeds
+          setInputText('');
+          setReplyingTo(null);
+          setSafetyAlertReason(null);
           setMessages((prev) => {
             if (prev.some((m) => m.id === res.data.id)) return prev;
             return [...prev, res.data];
@@ -387,10 +599,6 @@ export default function ChatScreen() {
             flatListRef.current?.scrollToEnd({ animated: true });
           }, 100);
         } else {
-          // Restore input and reply parent
-          setInputText(content);
-          if (replyParent) setReplyingTo(replyParent);
-
           if (res?.isVerificationRequired) {
             Alert.alert(
               'Identity Verification Required',
@@ -410,15 +618,20 @@ export default function ChatScreen() {
       }
     } catch (err) {
       console.warn('Failed to send message:', err);
-      setInputText(content);
-      if (replyParent) setReplyingTo(replyParent);
       Alert.alert('Message Not Sent', 'An unexpected error occurred while sending.');
+    } finally {
+      isSendingRef.current = false;
+      setIsSending(false);
     }
   };
 
   // Travel Sharing Handlers
   const handleSharePlace = async (place) => {
     try {
+      if (isBlocked) {
+        Alert.alert('Restricted', 'You have blocked this traveler. Unblock in Account Settings to send messages.');
+        return;
+      }
       const res = await sendChatMessage({
         groupId: resolvedId,
         senderId: currentUserId,
@@ -453,6 +666,10 @@ export default function ChatScreen() {
 
   const handleShareTrip = async (trip) => {
     try {
+      if (isBlocked) {
+        Alert.alert('Restricted', 'You have blocked this traveler. Unblock in Account Settings to send messages.');
+        return;
+      }
       const res = await sendChatMessage({
         groupId: resolvedId,
         senderId: currentUserId,
@@ -487,6 +704,10 @@ export default function ChatScreen() {
 
   const handleShareHangout = async (hangout) => {
     try {
+      if (isBlocked) {
+        Alert.alert('Restricted', 'You have blocked this traveler. Unblock in Account Settings to send messages.');
+        return;
+      }
       const res = await sendChatMessage({
         groupId: resolvedId,
         senderId: currentUserId,
@@ -531,10 +752,14 @@ export default function ChatScreen() {
 
   const handleSharePhoto = async (photoUrl, caption = '') => {
     try {
+      if (isBlocked) {
+        Alert.alert('Restricted', 'You have blocked this traveler. Unblock in Account Settings to send messages.');
+        return;
+      }
       const photoCaption = caption?.trim() || 'Shared a travel photograph';
       let res;
 
-      if (isGroupChat || resolvedId.startsWith('direct-')) {
+      if (isUnifiedChatGroup) {
         res = await sendChatMessage({
           groupId: resolvedId,
           senderId: currentUserId,
@@ -619,6 +844,10 @@ export default function ChatScreen() {
   // Direct Gallery Photo Picker
   const handlePickDirectImage = async () => {
     try {
+      if (isBlocked) {
+        Alert.alert('Restricted', 'You have blocked this traveler. Unblock in Account Settings to send messages.');
+        return;
+      }
       if (isSupabaseConfigured && profile && profile.verification_status !== 'verified') {
         Alert.alert(
           'Identity Verification Required',
@@ -650,6 +879,10 @@ export default function ChatScreen() {
   };
 
   const handleOpenSharePicker = () => {
+    if (isBlocked) {
+      Alert.alert('Restricted', 'You have blocked this traveler. Unblock in Account Settings to send messages.');
+      return;
+    }
     if (isSupabaseConfigured && profile && profile.verification_status !== 'verified') {
       Alert.alert(
         'Identity Verification Required',
@@ -665,6 +898,10 @@ export default function ChatScreen() {
   };
 
   const handleOpenLiveLocationConsent = () => {
+    if (isBlocked) {
+      Alert.alert('Restricted', 'You have blocked this traveler. Unblock in Account Settings to share location.');
+      return;
+    }
     if (isSupabaseConfigured && !targetChatGroupId && !targetMatchId && !targetUserId) {
       Alert.alert(
         'Unable to Share Location',
@@ -863,9 +1100,11 @@ export default function ChatScreen() {
           {/* Avatar for group messages */}
           {!isMine && isGroupChat && (
             !isNextSameSender ? (
-              <Image
-                source={{ uri: item.sender_avatar || 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=500' }}
-                style={styles.senderAvatarMini}
+              <Avatar
+                uri={item.sender_avatar || null}
+                name={item.sender_name || 'Traveler'}
+                size={26}
+                ringVariant="none"
               />
             ) : (
               <View style={styles.senderAvatarPlaceholder} />
@@ -1029,20 +1268,26 @@ export default function ChatScreen() {
           </TouchableOpacity>
 
           <TouchableOpacity
-            activeOpacity={isGroupChat ? 1 : 0.85}
+            activeOpacity={0.85}
             onPress={() => {
-              if (!isGroupChat && (paramPartnerId || resolvedId)) {
-                router.push(`/profile/${paramPartnerId || resolvedId}`);
+              if (isGroupChat) {
+                if (targetTripId) {
+                  router.push(`/trips/${targetTripId}`);
+                }
+              } else if (blockTargetUserId) {
+                router.push(`/profile/${blockTargetUserId}`);
               }
             }}
             style={styles.headerProfileTouch}
+            accessibilityRole="button"
+            accessibilityLabel={isGroupChat ? (targetTripId ? 'View Trip Details' : displayName) : 'Traveler Profile'}
           >
             <Avatar
               uri={displayAvatar}
               name={displayName}
               size={42}
-              online={true}
-              verified={partnerVerified === 'true' || partnerVerified === true}
+              online={false}
+              verified={isPartnerVerified}
             />
 
             <View style={styles.headerTitleColumn}>
@@ -1050,117 +1295,154 @@ export default function ChatScreen() {
                 <Text style={styles.headerName} numberOfLines={1}>
                   {displayName}
                 </Text>
-                {(partnerVerified === 'true' || partnerVerified === true) && (
+                {isPartnerVerified && (
                   <Ionicons name="checkmark-circle" size={15} color="#0A84FF" style={{ marginLeft: 4 }} />
                 )}
               </View>
-              <View style={styles.onlineStatusRow}>
-                <View style={styles.onlineDot} />
-                <Text style={styles.headerSubtitle} numberOfLines={1}>
-                  {isGroupChat ? `${groupMembersCount || 4} travelers in circle` : 'Active now'}
-                </Text>
-              </View>
+              {headerSubtitle ? (
+                <View style={styles.onlineStatusRow}>
+                  <Text style={styles.headerSubtitle} numberOfLines={1}>
+                    {headerSubtitle}
+                  </Text>
+                </View>
+              ) : null}
             </View>
           </TouchableOpacity>
         </View>
 
         <View style={styles.headerRight}>
-          <TouchableOpacity
-            style={styles.headerIconBtn}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel="Encrypted Video Call"
-            onPress={() => {
-              setFeatureNotice({ visible: true, type: 'video_call' });
-            }}
-          >
-            <Ionicons name="videocam-outline" size={20} color="#0F172A" />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.headerIconBtn}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel="Voice Call"
-            onPress={() => {
-              setFeatureNotice({ visible: true, type: 'voice_call' });
-            }}
-          >
-            <Ionicons name="call-outline" size={19} color="#0F172A" />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.headerIconBtn}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel="Chat Options and Safety"
-            onPress={() => setReportModalVisible(true)}
-          >
-            <Ionicons name="ellipsis-vertical" size={18} color="#0F172A" />
-          </TouchableOpacity>
+          {isGroupChat ? (
+            targetTripId ? (
+              <TouchableOpacity
+                style={styles.headerIconBtn}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel="Group Options"
+                onPress={() => setChatOptionsVisible(true)}
+              >
+                <Ionicons name="ellipsis-vertical" size={18} color="#0F172A" />
+              </TouchableOpacity>
+            ) : null
+          ) : blockTargetUserId ? (
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel="Chat Options and Safety"
+              onPress={() => setChatOptionsVisible(true)}
+            >
+              <Ionicons name="ellipsis-vertical" size={18} color="#0F172A" />
+            </TouchableOpacity>
+          ) : null}
         </View>
       </View>
 
-      {/* Active Live Location Top Banner */}
-      {activeLiveSession && activeLiveSession.status === 'active' && (
-        <TouchableOpacity
-          style={styles.activeLiveBanner}
-          activeOpacity={0.8}
-          onPress={() => {
-            setSelectedMapSession(activeLiveSession);
-            setLiveLocationMapVisible(true);
-          }}
-        >
-          <View style={styles.activeLiveBannerLeft}>
-            <View style={styles.outerPulseMini}>
-              <View style={styles.innerDotMini} />
-            </View>
-            <Text style={styles.activeLiveBannerText}>
-              Live location on • {formatRemainingTime(activeLiveSession.expires_at)}
-            </Text>
-          </View>
-          <View style={styles.activeLiveBannerRight}>
-            <Text style={styles.activeLiveBannerAction}>View Live Map</Text>
-            <Ionicons name="chevron-forward" size={13} color="#0A84FF" />
-          </View>
-        </TouchableOpacity>
-      )}
-
-      {/* Clean Non-Blocking Live Location Stop Toast */}
-      {stopToastMessage && (
-        <View style={styles.stopToastContainer} pointerEvents="none">
-          <View style={styles.stopToastCard}>
-            <Ionicons name="checkmark-circle" size={17} color="#0A84FF" style={{ marginRight: 7 }} />
-            <Text style={styles.stopToastText}>{stopToastMessage}</Text>
-          </View>
-        </View>
-      )}
-
-      {/* Safety Warning Banner if triggered */}
-      {safetyAlertReason && (
-        <InChatSafetyWarning
-          reason={safetyAlertReason}
-          onDismiss={() => setSafetyAlertReason(null)}
-        />
-      )}
-
-      {/* Messages FlatList */}
-      <FlatList
-        ref={flatListRef}
-        data={messages}
-        keyExtractor={(item) => item.id || `msg-${Math.random()}`}
-        renderItem={renderMessageItem}
-        contentContainerStyle={[styles.messagesContainer, { paddingBottom: 16 }]}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: false })}
-      />
-
-      {/* Composer & Safe Keyboard Layout */}
+      {/* Main Resizing Keyboard-Safe Chat Viewport */}
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}
+        style={styles.keyboardAvoidingContainer}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
       >
+        {/* Active Live Location Top Banner */}
+        {activeLiveSession && activeLiveSession.status === 'active' && (
+          <TouchableOpacity
+            style={styles.activeLiveBanner}
+            activeOpacity={0.8}
+            onPress={() => {
+              setSelectedMapSession(activeLiveSession);
+              setLiveLocationMapVisible(true);
+            }}
+          >
+            <View style={styles.activeLiveBannerLeft}>
+              <View style={styles.outerPulseMini}>
+                <View style={styles.innerDotMini} />
+              </View>
+              <Text style={styles.activeLiveBannerText}>
+                Live location on • {formatRemainingTime(activeLiveSession.expires_at)}
+              </Text>
+            </View>
+            <View style={styles.activeLiveBannerRight}>
+              <Text style={styles.activeLiveBannerAction}>View Live Map</Text>
+              <Ionicons name="chevron-forward" size={13} color="#0A84FF" />
+            </View>
+          </TouchableOpacity>
+        )}
+
+        {/* Clean Non-Blocking Live Location Stop Toast */}
+        {stopToastMessage && (
+          <View style={styles.stopToastContainer} pointerEvents="none">
+            <View style={styles.stopToastCard}>
+              <Ionicons name="checkmark-circle" size={17} color="#0A84FF" style={{ marginRight: 7 }} />
+              <Text style={styles.stopToastText}>{stopToastMessage}</Text>
+            </View>
+          </View>
+        )}
+
+        {/* Safety Warning Banner if triggered */}
+        {safetyAlertReason && (
+          <InChatSafetyWarning
+            reason={safetyAlertReason}
+            onDismiss={() => setSafetyAlertReason(null)}
+          />
+        )}
+
+        {/* Messages FlatList */}
+        <FlatList
+          ref={flatListRef}
+          style={styles.chatList}
+          data={messages}
+          keyExtractor={(item) => item.id || `msg-${Math.random()}`}
+          renderItem={renderMessageItem}
+          contentContainerStyle={[
+            styles.messagesContainer,
+            { paddingBottom: 16 },
+            messages.length === 0 && { flexGrow: 1, justifyContent: 'center' },
+          ]}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+          onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: false })}
+          ListEmptyComponent={() => {
+            if (isLoadingChat && messages.length === 0) {
+              return (
+                <View style={styles.emptyContainer}>
+                  <ActivityIndicator size="small" color="#0A84FF" />
+                  <Text style={styles.emptyLoadingText}>Loading conversation...</Text>
+                </View>
+              );
+            }
+            if (chatLoadError && messages.length === 0) {
+              return (
+                <View style={styles.emptyContainer}>
+                  <Ionicons name="cloud-offline-outline" size={38} color="#94A3B8" />
+                  <Text style={styles.emptyTitle}>Couldn't load messages</Text>
+                  <Text style={styles.emptySubtitle}>{chatLoadError}</Text>
+                  <TouchableOpacity
+                    style={styles.retryBtn}
+                    activeOpacity={0.8}
+                    onPress={loadChat}
+                  >
+                    <Text style={styles.retryBtnText}>Retry</Text>
+                  </TouchableOpacity>
+                </View>
+              );
+            }
+            return (
+              <View style={styles.emptyContainer}>
+                <View style={styles.emptyIconBadge}>
+                  <Ionicons name="chatbubbles-outline" size={30} color="#0A84FF" />
+                </View>
+                <Text style={styles.emptyTitle}>No messages yet</Text>
+                <Text style={styles.emptySubtitle}>
+                  {isGroupChat
+                    ? 'Start the conversation and plan your journey with the circle!'
+                    : `Say hello to ${displayName} to start your travel conversation.`}
+                </Text>
+              </View>
+            );
+          }}
+        />
+
         {/* Verification Required Notice */}
         {isSupabaseConfigured && profile && profile.verification_status !== 'verified' && (
           <TouchableOpacity
@@ -1193,68 +1475,88 @@ export default function ChatScreen() {
           </View>
         )}
 
-        <View style={[styles.composerContainer, { paddingBottom: Math.max(insets.bottom, 10) + 4 }]}>
-          <View style={styles.composerPill}>
-            {/* Travel Objects Sharing Button (+) */}
-            <TouchableOpacity
-              style={styles.attachBtn}
-              activeOpacity={0.8}
-              onPress={handleOpenSharePicker}
-              accessibilityRole="button"
-              accessibilityLabel="Share travel cards"
-            >
-              <Ionicons name="add" size={22} color="#0A84FF" />
-            </TouchableOpacity>
-
-            {/* Multiline Text Input */}
-            <TextInput
-              style={styles.inputField}
-              placeholder="Message..."
-              placeholderTextColor="#94A3B8"
-              multiline
-              value={inputText}
-              onChangeText={handleTextChange}
-            />
-
-            {/* Right-side quick controls */}
-            <View style={styles.composerActions}>
+        {isBlocked ? (
+          <View style={[styles.blockedSafetyBanner, { paddingBottom: isKeyboardVisible ? 12 : Math.max(insets.bottom, 10) + 12 }]}>
+            <View style={styles.blockedSafetyBadge}>
+              <Ionicons name="shield-outline" size={20} color="#EF4444" />
+            </View>
+            <View style={styles.blockedSafetyTextCol}>
+              <Text style={styles.blockedSafetyTitle}>Traveler Blocked</Text>
+              <Text style={styles.blockedSafetyDesc}>
+                You have blocked this traveler. Unblock in Account Settings to send messages.
+              </Text>
+            </View>
+          </View>
+        ) : (
+          <View style={[styles.composerContainer, { paddingBottom: isKeyboardVisible ? 8 : Math.max(insets.bottom, 10) + 4 }]}>
+            <View style={styles.composerPill}>
+              {/* Travel Objects Sharing Button (+) */}
               <TouchableOpacity
-                style={styles.composerIconBtn}
-                activeOpacity={0.7}
-                onPress={() => setLocationChoiceModalVisible(true)}
+                style={styles.attachBtn}
+                activeOpacity={0.8}
+                onPress={handleOpenSharePicker}
                 accessibilityRole="button"
-                accessibilityLabel="Share location"
+                accessibilityLabel="Share travel cards"
               >
-                <Ionicons name="location-outline" size={20} color="#64748B" />
+                <Ionicons name="add" size={22} color="#0A84FF" />
               </TouchableOpacity>
 
-              {/* Send Button if text exists, otherwise Mic */}
-              {Boolean(inputText.trim()) ? (
-                <TouchableOpacity
-                  style={styles.sendBtn}
-                  activeOpacity={0.8}
-                  onPress={handleSend}
-                  accessibilityRole="button"
-                  accessibilityLabel="Send message"
-                >
-                  <Ionicons name="arrow-up" size={17} color="#FFFFFF" />
-                </TouchableOpacity>
-              ) : (
+              {/* Message Text Input */}
+              <TextInput
+                ref={inputRef}
+                style={styles.inputField}
+                placeholder="Message..."
+                placeholderTextColor="#94A3B8"
+                value={inputText}
+                onChangeText={handleTextChange}
+                returnKeyType="send"
+                enterKeyHint="send"
+                blurOnSubmit={false}
+                onSubmitEditing={handleSend}
+                multiline={false}
+              />
+
+              {/* Right-side quick controls */}
+              <View style={styles.composerActions}>
                 <TouchableOpacity
                   style={styles.composerIconBtn}
                   activeOpacity={0.7}
-                  onPress={() => {
-                    setFeatureNotice({ visible: true, type: 'voice_note' });
-                  }}
+                  onPress={() => setLocationChoiceModalVisible(true)}
                   accessibilityRole="button"
-                  accessibilityLabel="Voice note"
+                  accessibilityLabel="Share location"
                 >
-                  <Ionicons name="mic-outline" size={20} color="#64748B" />
+                  <Ionicons name="location-outline" size={20} color="#64748B" />
                 </TouchableOpacity>
-              )}
+
+                {/* Send Button if text exists, otherwise Mic */}
+                {Boolean(inputText.trim()) ? (
+                  <TouchableOpacity
+                    style={[styles.sendBtn, isSending && { opacity: 0.7 }]}
+                    activeOpacity={0.8}
+                    onPress={handleSend}
+                    disabled={isSending}
+                    accessibilityRole="button"
+                    accessibilityLabel="Send message"
+                  >
+                    <Ionicons name="arrow-up" size={17} color="#FFFFFF" />
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity
+                    style={styles.composerIconBtn}
+                    activeOpacity={0.7}
+                    onPress={() => {
+                      setFeatureNotice({ visible: true, type: 'voice_note' });
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Voice note"
+                  >
+                    <Ionicons name="mic-outline" size={20} color="#64748B" />
+                  </TouchableOpacity>
+                )}
+              </View>
             </View>
           </View>
-        </View>
+        )}
       </KeyboardAvoidingView>
 
       {/* Travel Sharing Modal */}
@@ -1411,11 +1713,106 @@ export default function ChatScreen() {
         onSessionStopped={handleLiveSessionStopped}
       />
 
+      {/* In-App Chat Options & Safety Bottom Sheet Modal */}
+      <Modal
+        visible={chatOptionsVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setChatOptionsVisible(false)}
+      >
+        <TouchableOpacity
+          style={styles.bottomSheetOverlay}
+          activeOpacity={1}
+          onPress={() => setChatOptionsVisible(false)}
+        >
+          <View
+            style={[styles.bottomSheetContainer, { paddingBottom: Math.max(insets.bottom, 16) + 8 }]}
+            onStartShouldSetResponder={() => true}
+          >
+            <View style={styles.bottomSheetDragPill} />
+
+            <View style={styles.bottomSheetHeader}>
+              <Text style={styles.bottomSheetTitle} numberOfLines={1}>
+                {displayName}
+              </Text>
+              <Text style={styles.bottomSheetSubtitle}>
+                {isGroupChat ? 'Circle & Trip Options' : 'Traveler Safety & Options'}
+              </Text>
+            </View>
+
+            <View style={styles.bottomSheetOptionsList}>
+              {isGroupChat ? (
+                targetTripId ? (
+                  <TouchableOpacity
+                    style={styles.bottomSheetOptionBtn}
+                    activeOpacity={0.7}
+                    onPress={() => {
+                      setChatOptionsVisible(false);
+                      router.push(`/trips/${targetTripId}`);
+                    }}
+                  >
+                    <View style={[styles.bottomSheetOptionIconWrap, { backgroundColor: '#EFF6FF' }]}>
+                      <Ionicons name="compass-outline" size={20} color="#0A84FF" />
+                    </View>
+                    <View style={styles.bottomSheetOptionTextCol}>
+                      <Text style={styles.bottomSheetOptionTitle}>View Trip Details</Text>
+                      <Text style={styles.bottomSheetOptionSub}>
+                        Browse itinerary, verified host details, and travelers
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+                  </TouchableOpacity>
+                ) : null
+              ) : (
+                blockTargetUserId ? (
+                  <TouchableOpacity
+                    style={styles.bottomSheetOptionBtn}
+                    activeOpacity={0.7}
+                    onPress={() => {
+                      setChatOptionsVisible(false);
+                      setReportModalVisible(true);
+                    }}
+                  >
+                    <View style={[styles.bottomSheetOptionIconWrap, { backgroundColor: '#FEF2F2' }]}>
+                      <Ionicons name="shield-outline" size={20} color="#EF4444" />
+                    </View>
+                    <View style={styles.bottomSheetOptionTextCol}>
+                      <Text style={[styles.bottomSheetOptionTitle, { color: '#EF4444' }]}>Block Traveler</Text>
+                      <Text style={styles.bottomSheetOptionSub}>
+                        Establish mutual safety barrier and stop interactions
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+                  </TouchableOpacity>
+                ) : null
+              )}
+            </View>
+
+            <TouchableOpacity
+              style={styles.bottomSheetCancelBtn}
+              activeOpacity={0.7}
+              onPress={() => setChatOptionsVisible(false)}
+            >
+              <Text style={styles.bottomSheetCancelText}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+
       <SafetyReportModal
-        visible={reportModalVisible}
+        visible={reportModalVisible && Boolean(blockTargetUserId)}
         onClose={() => setReportModalVisible(false)}
-        reportedUserId="user-demo-arjun"
+        reportedUserId={blockTargetUserId}
         reportedUserName={displayName}
+        currentUserId={currentUserId}
+        onUserBlocked={(blockedId) => {
+          setReportModalVisible(false);
+          if (!isGroupChat && typeof router.canGoBack === 'function' && router.canGoBack()) {
+            setTimeout(() => {
+              router.back();
+            }, 400);
+          }
+        }}
       />
 
       {/* Interactive Full-Screen Photo Viewer Modal */}
@@ -1477,6 +1874,12 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: '#F4F8FC',
+  },
+  keyboardAvoidingContainer: {
+    flex: 1,
+  },
+  chatList: {
+    flex: 1,
   },
   header: {
     flexDirection: 'row',
@@ -2099,5 +2502,170 @@ const styles = StyleSheet.create({
   verificationNoticeLink: {
     fontWeight: '700',
     textDecorationLine: 'underline',
+  },
+  /* Empty & Loading States */
+  emptyContainer: {
+    padding: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyLoadingText: {
+    fontSize: 14,
+    color: '#64748B',
+    marginTop: 12,
+    fontWeight: '500',
+  },
+  emptyIconBadge: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: '#EFF6FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  emptyTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginBottom: 6,
+  },
+  emptySubtitle: {
+    fontSize: 13,
+    color: '#64748B',
+    textAlign: 'center',
+    lineHeight: 18,
+    maxWidth: 260,
+  },
+  retryBtn: {
+    marginTop: 14,
+    paddingHorizontal: 20,
+    paddingVertical: 9,
+    backgroundColor: '#0A84FF',
+    borderRadius: 20,
+  },
+  retryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  /* Post-Block Safety Banner */
+  blockedSafetyBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FEF2F2',
+    borderTopWidth: 1,
+    borderTopColor: '#FECACA',
+    paddingHorizontal: 16,
+    paddingTop: 14,
+  },
+  blockedSafetyBadge: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#FEE2E2',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 12,
+  },
+  blockedSafetyTextCol: {
+    flex: 1,
+  },
+  blockedSafetyTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#B91C1C',
+  },
+  blockedSafetyDesc: {
+    fontSize: 12,
+    color: '#7F1D1D',
+    marginTop: 2,
+    lineHeight: 16,
+  },
+  /* In-App Chat Options Bottom Sheet */
+  bottomSheetOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    justifyContent: 'flex-end',
+  },
+  bottomSheetContainer: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.1,
+    shadowRadius: 12,
+    elevation: 8,
+  },
+  bottomSheetDragPill: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#CBD5E1',
+    alignSelf: 'center',
+    marginBottom: 16,
+  },
+  bottomSheetHeader: {
+    marginBottom: 16,
+  },
+  bottomSheetTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  bottomSheetSubtitle: {
+    fontSize: 13,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  bottomSheetOptionsList: {
+    marginBottom: 16,
+  },
+  bottomSheetOptionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 16,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  bottomSheetOptionIconWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 12,
+  },
+  bottomSheetOptionTextCol: {
+    flex: 1,
+  },
+  bottomSheetOptionTitle: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
+  bottomSheetOptionSub: {
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: 1,
+  },
+  bottomSheetCancelBtn: {
+    paddingVertical: 14,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bottomSheetCancelText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#475569',
   },
 });

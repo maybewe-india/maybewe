@@ -21,6 +21,7 @@ import SkeletonCard from '../../components/ui/SkeletonCard';
 import EmptyState from '../../components/ui/EmptyState';
 import { useAuth } from '../../lib/authContext';
 import { getMatches, updateMatchStatus } from '../../lib/matches';
+import { getOrCreateDirectChat } from '../../lib/groupChat.js';
 import HangoutsListView from '../../components/HangoutsListView.jsx';
 import CreateHangoutModal from '../../components/CreateHangoutModal.jsx';
 import HangoutDetailModal from '../../components/HangoutDetailModal.jsx';
@@ -95,7 +96,36 @@ export default function MatchesScreen() {
     fetchMatches();
   };
 
-  const openChat = (match) => {
+  const openChat = async (match) => {
+    const currentUid = user?.id || profile?.id;
+    const partnerUid = match.user?.id;
+    if (currentUid && partnerUid) {
+      try {
+        const directChat = await getOrCreateDirectChat(currentUid, partnerUid, {
+          name: match.user?.name,
+          avatar_url: match.user?.avatar_url,
+        });
+        if (directChat?.id) {
+          router.push({
+            pathname: `/chat/${directChat.id}`,
+            params: {
+              chatGroupId: directChat.id,
+              partnerId: partnerUid,
+              partnerName: match.user?.name || '',
+              partnerAvatar: match.user?.avatar_url || '',
+              partnerScore: match.user?.trust_score,
+              partnerVerified: match.user?.verification_status === 'verified',
+              destination: match.trip?.destination || 'Upcoming Trip',
+              isGroup: 'false',
+            },
+          });
+          return;
+        }
+      } catch (err) {
+        console.warn('Error resolving direct chat for match:', err);
+      }
+    }
+
     router.push({
       pathname: `/chat/${match.id}`,
       params: {
@@ -289,11 +319,12 @@ export default function MatchesScreen() {
                 pathname: `/chat/${conv.id}`,
                 params: {
                   chatGroupId: conv.id,
-                  partnerName: conv.name,
-                  partnerAvatar: conv.avatar_url,
-                  destination: conv.destination,
+                  partnerId: conv.partner_id || '',
+                  partnerName: conv.name || '',
+                  partnerAvatar: conv.avatar_url || '',
+                  destination: conv.destination || '',
                   isGroup: !conv.is_direct ? 'true' : 'false',
-                  dates: 'Upcoming Journey',
+                  tripId: conv.trip_id || '',
                 },
               });
             }}

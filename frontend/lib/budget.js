@@ -264,16 +264,43 @@ export function calculateTripBudget(params) {
     expenses: params?.expenses,
   });
 
+  const hasExpenses = Array.isArray(params?.expenses) && params.expenses.length > 0;
+  const remaining = hasExpenses
+    ? summary.remainingBudget
+    : summary.plannedBudget - summary.totalEstimatedSpend;
+  const burn = hasExpenses
+    ? summary.usagePercentage
+    : (summary.plannedBudget > 0 ? Math.min(100, Math.round((summary.totalEstimatedSpend / summary.plannedBudget) * 100)) : 0);
+
+  let status = 'healthy';
+  const warnings = [...(summary.alerts || [])];
+  if (summary.plannedBudget > 0) {
+    const spendToCheck = hasExpenses ? summary.totalActualSpend : summary.totalEstimatedSpend;
+    if (spendToCheck > summary.plannedBudget) {
+      status = 'over_budget';
+      if (!warnings.some((w) => w.id === 'warn-exceeded')) {
+        warnings.push({
+          id: 'warn-exceeded',
+          type: 'danger',
+          title: 'Budget Exceeded',
+          message: `Your planned activities exceed your budget by ${formatINR(spendToCheck - summary.plannedBudget)}.`,
+        });
+      }
+    } else if (burn >= 85) {
+      status = 'caution';
+    }
+  }
+
   return {
     totalBudget: summary.plannedBudget,
     totalEstimatedSpend: summary.totalEstimatedSpend,
     dailyBudget: summary.dailyPlannedAllowance,
     dailyAverageSpend: summary.dailyActualSpend,
     perPersonBudget: summary.perPersonActualSpend,
-    remainingBudget: summary.remainingBudget,
-    burnPercentage: summary.usagePercentage,
-    status: summary.status,
-    warnings: summary.alerts,
+    remainingBudget: remaining,
+    burnPercentage: burn,
+    status,
+    warnings,
     breakdown: summary.actualBreakdown,
   };
 }

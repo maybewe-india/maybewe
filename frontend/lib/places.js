@@ -17,10 +17,17 @@ export function getAllPlaces() {
 export const filterPlaces = getPlaces;
 
 /**
- * Fetch places with robust filtering and offline fallback.
- * Queries Supabase `public.places` if connected; falls back to `PLACES_DATA`.
+ * Fetch places with clear status reporting and strict safety separation.
+ * Distinguishes between:
+ * - Successful query with places found: { data: [...], error: null, status: 'success' }
+ * - Successful query with zero places: { data: [], error: null, status: 'empty' }
+ * - Backend/Supabase query or network error: { data: [], error: <Error>, status: 'error' }
+ * - Supabase not configured: { data: [...curatedNonBusinessPlaces], error: null, status: 'unconfigured' }
+ *
+ * NOTE: Commercial cafes and restaurants are never returned from static fallbacks.
+ * Only genuine destination landmarks/attractions exist in PLACES_DATA.
  */
-export async function getPlaces(options = {}) {
+export async function fetchPlacesResult(options = {}) {
   const {
     destination = '',
     category = '',
@@ -31,9 +38,13 @@ export async function getPlaces(options = {}) {
     limit = 50,
   } = options;
 
-  let results = [...PLACES_DATA];
+  const isCafeOrRestaurant =
+    category === 'Cafes' ||
+    category === 'Restaurants' ||
+    category.toLowerCase() === 'cafe' ||
+    category.toLowerCase() === 'restaurant';
 
-  // Try live Supabase query first if configured
+  // 1. If Supabase is connected, query live public.places
   if (isSupabaseConfigured) {
     try {
       let query = supabase.from('places').select('*');
@@ -47,13 +58,99 @@ export async function getPlaces(options = {}) {
         query = query.lte('max_price', maxBudget);
       }
       const { data, error } = await query.limit(limit);
-      if (!error && data && data.length > 0) {
-        results = data;
+
+      if (error) {
+        console.warn('[places] Supabase query error:', error);
+        return {
+          data: [],
+          error,
+          status: 'error',
+          errorMessage: error.message || 'Unable to load places from server.',
+        };
       }
-    } catch {
-      // Fallback silently to curated local dataset
+
+      let liveResults = Array.isArray(data) ? [...data] : [];
+
+      // CANONICAL PUBLICATION INVARIANT:
+      // A place MUST NOT be shown unless it is explicitly approved AND published.
+      // Do not use is_verified alone. Unapproved, pending, or unpublished places must never appear.
+      liveResults = liveResults.filter((p) => {
+        // If the record has approval_status or is_published fields, enforce strict true/'approved'
+        if ('is_published' in p || 'approval_status' in p) {
+          return p.is_published === true && p.approval_status === 'approved';
+        }
+        // If neither field exists on the record (pre-migration schema), it is not approved
+        return false;
+      });
+
+      // Category filter for live results
+      if (category && category !== 'All' && category.trim() !== '') {
+        const catNorm = category.toLowerCase().trim();
+        liveResults = liveResults.filter((p) => {
+          const mainCat = (p.category || '').toLowerCase();
+          const catIds = (p.categoryIds || []).map((c) => c.toLowerCase());
+          return mainCat === catNorm || catIds.includes(catNorm);
+        });
+      }
+
+      // If category is cafes or restaurants, strictly enforce approval_status = 'approved' & is_published = true
+      if (isCafeOrRestaurant) {
+        liveResults = liveResults.filter(
+          (p) => p.approval_status === 'approved' && p.is_published === true
+        );
+      }
+
+      // Feature section filter
+      if (filter === 'trending') {
+        liveResults = liveResults.filter((p) => p.is_trending);
+      } else if (filter === 'hidden_gems') {
+        liveResults = liveResults.filter((p) => p.is_hidden_gem);
+      } else if (filter === 'popular') {
+        liveResults = liveResults.filter((p) => p.is_popular);
+      }
+
+      // Search query filter
+      if (searchQuery && searchQuery.trim() !== '') {
+        const q = searchQuery.toLowerCase().trim();
+        liveResults = liveResults.filter(
+          (p) =>
+            (p.name || '').toLowerCase().includes(q) ||
+            (p.description || '').toLowerCase().includes(q) ||
+            (p.highlights || []).some((h) => h.toLowerCase().includes(q))
+        );
+      }
+
+      const finalData = liveResults.slice(0, limit);
+      return {
+        data: finalData,
+        error: null,
+        status: finalData.length > 0 ? 'success' : 'empty',
+        errorMessage: null,
+      };
+    } catch (err) {
+      console.warn('[places] Unexpected connection exception:', err);
+      return {
+        data: [],
+        error: err,
+        status: 'error',
+        errorMessage: err.message || 'Connection to places service failed.',
+      };
     }
   }
+
+  // 2. If Supabase is unconfigured
+  // For Cafes & Restaurants: NEVER provide mock/demo business fallbacks
+  if (isCafeOrRestaurant) {
+    return {
+      data: [],
+      error: null,
+      status: 'empty',
+      errorMessage: null,
+    };
+  }
+
+  // For non-business destination experiences (heritage, nature, treks):
+  let results = [...PLACES_DATA];
 
   // 1. Destination filter
   if (destination && destination !== 'All' && destination.trim() !== '') {
@@ -103,7 +200,22 @@ export async function getPlaces(options = {}) {
     );
   }
 
-  return results.slice(0, limit);
+  const finalData = results.slice(0, limit);
+  return {
+    data: finalData,
+    error: null,
+    status: finalData.length > 0 ? 'success' : 'empty',
+    errorMessage: null,
+  };
+}
+
+/**
+ * Fetch places with backward-compatible array signature.
+ * Returns Array of places.
+ */
+export async function getPlaces(options = {}) {
+  const result = await fetchPlacesResult(options);
+  return result.data || [];
 }
 
 /**

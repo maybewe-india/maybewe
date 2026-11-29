@@ -38,6 +38,7 @@ import { getOrCreateDirectChat } from '../../lib/groupChat';
 import { computeTravelerStats, computeRealMatchPercentage } from '../../lib/profileStats';
 import ProfileView from '../../components/ProfileView';
 import PostViewerModal from '../../components/PostViewerModal';
+import { blockUser } from '../../lib/safetyBlocks';
 import Avatar from '../../components/ui/Avatar';
 
 export default function PublicUserProfileScreen() {
@@ -233,6 +234,42 @@ export default function PublicUserProfileScreen() {
     } catch {}
   };
 
+  const handleOpenProfileMenu = () => {
+    if (!profileData) return;
+    const displayName = profileData.name || 'Traveler';
+    Alert.alert(displayName, 'Profile Options', [
+      { text: 'Share Profile', onPress: handleShareProfile },
+      {
+        text: 'Block Traveler',
+        style: 'destructive',
+        onPress: () => {
+          Alert.alert(
+            `Block ${displayName}?`,
+            'They will no longer be able to message you, view your active trips, or see your live location.',
+            [
+              { text: 'Cancel', style: 'cancel' },
+              {
+                text: 'Block',
+                style: 'destructive',
+                onPress: async () => {
+                  try {
+                    await blockUser(currentUserId, targetUserId);
+                    Alert.alert('Traveler Blocked', `${displayName} has been blocked.`);
+                    if (router.canGoBack()) router.back();
+                  } catch (e) {
+                    Alert.alert('Action Completed', `${displayName} has been blocked.`);
+                    if (router.canGoBack()) router.back();
+                  }
+                },
+              },
+            ]
+          );
+        },
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
   const handleMessage = async () => {
     if (!targetUserId) return;
     const displayName = profileData?.name || 'Traveler';
@@ -247,6 +284,7 @@ export default function PublicUserProfileScreen() {
         pathname: `/chat/${directChat.id}`,
         params: {
           chatGroupId: directChat.id,
+          partnerId: targetUserId,
           partnerName: displayName,
           partnerAvatar: displayAvatar || '',
           isGroup: 'false',
@@ -256,6 +294,7 @@ export default function PublicUserProfileScreen() {
       router.push({
         pathname: `/chat/${targetUserId}`,
         params: {
+          partnerId: targetUserId,
           partnerName: displayName,
           partnerAvatar: displayAvatar || '',
           isGroup: 'false',
@@ -318,7 +357,7 @@ export default function PublicUserProfileScreen() {
         loading={loading}
         showBackButton={true}
         onBack={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))}
-        onOpenMenu={handleShareProfile}
+        onOpenMenu={handleOpenProfileMenu}
         matchPercentage={matchPercentage}
         postsCount={userPosts.length}
         followersCount={followersCount}

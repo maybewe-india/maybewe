@@ -53,6 +53,7 @@ export default function SettingsScreen() {
   const [accountProfileModalVisible, setAccountProfileModalVisible] = useState(false);
   const [emailModalVisible, setEmailModalVisible] = useState(false);
   const [privacyModalVisible, setPrivacyModalVisible] = useState(false);
+  const [privacyModalTab, setPrivacyModalTab] = useState('privacy');
   const [notifPrefsModalVisible, setNotifPrefsModalVisible] = useState(false);
   const [aboutModalVisible, setAboutModalVisible] = useState(false);
   const [confirmSignOutVisible, setConfirmSignOutVisible] = useState(false);
@@ -288,7 +289,10 @@ export default function SettingsScreen() {
           <TouchableOpacity
             style={styles.settingRow}
             activeOpacity={0.7}
-            onPress={() => setPrivacyModalVisible(true)}
+            onPress={() => {
+              setPrivacyModalTab('privacy');
+              setPrivacyModalVisible(true);
+            }}
           >
             <View style={styles.settingIconWrap}>
               <Ionicons name="lock-closed-outline" size={20} color="#0A84FF" />
@@ -296,6 +300,27 @@ export default function SettingsScreen() {
             <View style={styles.settingTextCol}>
               <Text style={styles.settingTitle}>Privacy & Discoverability</Text>
               <Text style={styles.settingSubtitle}>Control who can find and follow you</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={19} color="#94A3B8" />
+          </TouchableOpacity>
+
+          <View style={styles.rowDivider} />
+
+          {/* 2b. Blocked Users */}
+          <TouchableOpacity
+            style={styles.settingRow}
+            activeOpacity={0.7}
+            onPress={() => {
+              setPrivacyModalTab('safety');
+              setPrivacyModalVisible(true);
+            }}
+          >
+            <View style={styles.settingIconWrap}>
+              <Ionicons name="shield-outline" size={20} color="#0A84FF" />
+            </View>
+            <View style={styles.settingTextCol}>
+              <Text style={styles.settingTitle}>Blocked Users</Text>
+              <Text style={styles.settingSubtitle}>Manage blocked travelers and safety barriers</Text>
             </View>
             <Ionicons name="chevron-forward" size={19} color="#94A3B8" />
           </TouchableOpacity>
@@ -374,24 +399,6 @@ export default function SettingsScreen() {
 
           <View style={styles.rowDivider} />
 
-          {/* 6b. Safety & Moderation Operations Desk */}
-          <TouchableOpacity
-            style={styles.settingRow}
-            activeOpacity={0.7}
-            onPress={() => router.push('/admin/moderation')}
-          >
-            <View style={styles.settingIconWrap}>
-              <Ionicons name="shield-checkmark-outline" size={20} color="#0A84FF" />
-            </View>
-            <View style={styles.settingTextCol}>
-              <Text style={styles.settingTitle}>Trust & Safety Queue</Text>
-              <Text style={styles.settingSubtitle}>Review community reports & moderation actions</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={19} color="#94A3B8" />
-          </TouchableOpacity>
-
-          <View style={styles.rowDivider} />
-
           {/* 7. About MaybeWe */}
           <TouchableOpacity
             style={styles.settingRow}
@@ -460,7 +467,8 @@ export default function SettingsScreen() {
       <PrivacySettingsModal
         visible={privacyModalVisible}
         onClose={() => setPrivacyModalVisible(false)}
-        userId={session?.user?.id || profile?.id}
+        userId={session?.user?.id || profile?.id || 'user-demo-priya'}
+        initialTab={privacyModalTab}
       />
 
       {/* Update Email Modal */}

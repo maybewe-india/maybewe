@@ -440,13 +440,13 @@ console.log('--- 11. Testing Phase A: Trip Planner Plus, Place Discovery & Budge
     assert.strictEqual(p.destination, 'Goa', 'Filtered place must be in Goa');
   });
 
-  // 3. Category filtering
-  const cafes = await places.getPlaces({ category: 'Cafes' });
-  assert.ok(cafes.length > 0, 'Should return cafes');
-  cafes.forEach((p) => {
+  // 3. Category filtering (Cafes/Restaurants are excluded from local offline fallback; test with a non-commercial destination category)
+  const naturePlaces = await places.getPlaces({ category: 'Nature' });
+  assert.ok(naturePlaces.length > 0, 'Should return nature places');
+  naturePlaces.forEach((p) => {
     assert.ok(
-      p.category === 'Cafes' || (p.categoryIds && p.categoryIds.includes('cafes')),
-      'Place must belong to Cafes category'
+      p.category === 'Nature' || (p.categoryIds && p.categoryIds.includes('nature')),
+      'Place must belong to Nature category'
     );
   });
 

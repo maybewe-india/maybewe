@@ -186,6 +186,9 @@ export default function DiscoveryScreen() {
     router.push({
       pathname: `/chat/${targetUser.id}`,
       params: {
+        partnerId: targetUser.id,
+        partnerName: targetUser.name,
+        partnerAvatar: targetUser.avatar_url || '',
         userName: targetUser.name,
         userAvatar: targetUser.avatar_url || '',
       },

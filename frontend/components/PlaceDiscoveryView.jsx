@@ -12,7 +12,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, RADII, SHADOWS, FONTS } from '../lib/theme';
 import { useTheme } from '../lib/themeContext';
-import { PLACE_CATEGORIES, getPlaces, getTrendingPlaces, getHiddenGems, toggleSavePlace, isPlaceSaved } from '../lib/places';
+import { PLACE_CATEGORIES, fetchPlacesResult, getTrendingPlaces, getHiddenGems, toggleSavePlace, isPlaceSaved } from '../lib/places';
 import { formatINR } from '../lib/budget';
 import GlassCard from './ui/GlassCard';
 import FilterChip from './ui/FilterChip';
@@ -42,10 +42,12 @@ export default function PlaceDiscoveryView({
   const [trendingPlaces, setTrendingPlaces] = useState([]);
   const [hiddenGems, setHiddenGems] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState(null);
   const [savedPlaceIds, setSavedPlaceIds] = useState(new Set());
 
   const fetchPlaces = useCallback(async () => {
     setLoading(true);
+    setFetchError(null);
     let minBudget = null;
     let maxBudget = null;
 
@@ -54,13 +56,20 @@ export default function PlaceDiscoveryView({
     else if (selectedBudgetTier === '3500') maxBudget = 3500;
     else if (selectedBudgetTier === 'luxury') minBudget = 3500;
 
-    const data = await getPlaces({
+    const res = await fetchPlacesResult({
       destination: searchDestination,
       category: selectedCategory === 'All' ? '' : selectedCategory,
       minBudget,
       maxBudget,
     });
-    setPlaces(data);
+
+    if (res.status === 'error') {
+      setFetchError(res.errorMessage || 'Failed to load places. Please check your connection.');
+      setPlaces([]);
+    } else {
+      setPlaces(res.data || []);
+      setFetchError(null);
+    }
 
     const trending = await getTrendingPlaces(searchDestination);
     setTrendingPlaces(trending);
@@ -250,7 +259,15 @@ export default function PlaceDiscoveryView({
               </View>
             </View>
 
-            {places.length > 0 ? (
+            {fetchError ? (
+              <EmptyState
+                icon="cloud-offline-outline"
+                title="Unable to load places"
+                subtitle={fetchError}
+                actionLabel="Retry"
+                onAction={fetchPlaces}
+              />
+            ) : places.length > 0 ? (
               <View style={styles.placesList}>
                 {places.map((place) => (
                   <TouchableOpacity

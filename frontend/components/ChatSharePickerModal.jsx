@@ -21,7 +21,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { getAllPlaces } from '../lib/places.js';
+import { getAllPlaces, getPlaces } from '../lib/places.js';
 import { getUserTrips } from '../lib/tripPlanner.js';
 import { fetchUserHangouts } from '../lib/hangouts.js';
 import { isSupabaseConfigured } from '../lib/supabaseClient.js';
@@ -58,9 +58,26 @@ export default function ChatSharePickerModal({
 
   useEffect(() => {
     if (visible) {
-      setPlaces(getAllPlaces());
+      let isMounted = true;
+      getPlaces({ limit: 50 })
+        .then((loadedPlaces) => {
+          if (!isMounted) return;
+          // Filter strictly: only approved AND published places
+          // Do not use is_verified alone as publication check.
+          // Do not substitute mock or fallback cafes/restaurants.
+          const strictlyApproved = (loadedPlaces || []).filter(
+            (p) => p && p.approval_status === 'approved' && p.is_published === true
+          );
+          setPlaces(strictlyApproved);
+        })
+        .catch(() => {
+          if (isMounted) setPlaces([]);
+        });
       getUserTrips(userId).then(setTrips).catch(() => {});
       fetchUserHangouts(userId).then(setHangouts).catch(() => {});
+      return () => {
+        isMounted = false;
+      };
     } else {
       setSelectedPhoto(null);
       setPhotoCaption('');
@@ -119,6 +136,7 @@ export default function ChatSharePickerModal({
   };
 
   const filteredPlaces = places.filter((p) => {
+    if (!p || p.approval_status !== 'approved' || p.is_published !== true) return false;
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
     return (
@@ -251,29 +269,40 @@ export default function ChatSharePickerModal({
             {/* 1. PLACES TAB */}
             {activeTab === 'place' && (
               <View style={styles.listSection}>
-                {filteredPlaces.slice(0, 12).map((place) => (
-                  <TouchableOpacity
-                    key={place.id}
-                    style={styles.optionRow}
-                    activeOpacity={0.7}
-                    onPress={() => {
-                      if (onSharePlace) onSharePlace(place);
-                      onClose();
-                    }}
-                  >
-                    <Image source={{ uri: place.image_url }} style={styles.rowThumbnail} />
-                    <View style={styles.rowInfo}>
-                      <Text style={styles.rowTitle} numberOfLines={1}>{place.name}</Text>
-                      <Text style={styles.rowSubtitle} numberOfLines={1}>
-                        📍 {place.destination} • {place.category}
-                      </Text>
-                    </View>
-                    <View style={styles.shareBadge}>
-                      <Text style={styles.shareBadgeText}>Share</Text>
-                      <Ionicons name="arrow-forward" size={12} color="#FFFFFF" />
-                    </View>
-                  </TouchableOpacity>
-                ))}
+                {filteredPlaces.length > 0 ? (
+                  filteredPlaces.slice(0, 12).map((place) => (
+                    <TouchableOpacity
+                      key={place.id}
+                      style={styles.optionRow}
+                      activeOpacity={0.7}
+                      onPress={() => {
+                        if (onSharePlace) onSharePlace(place);
+                        onClose();
+                      }}
+                    >
+                      <Image source={{ uri: place.image_url }} style={styles.rowThumbnail} />
+                      <View style={styles.rowInfo}>
+                        <Text style={styles.rowTitle} numberOfLines={1}>{place.name}</Text>
+                        <Text style={styles.rowSubtitle} numberOfLines={1}>
+                          📍 {place.destination} • {place.category}
+                        </Text>
+                      </View>
+                      <View style={styles.shareBadge}>
+                        <Text style={styles.shareBadgeText}>Share</Text>
+                        <Ionicons name="arrow-forward" size={12} color="#FFFFFF" />
+                      </View>
+                    </TouchableOpacity>
+                  ))
+                ) : (
+                  <View style={styles.emptyState}>
+                    <Ionicons name="location-outline" size={32} color="#94A3B8" style={{ marginBottom: 8 }} />
+                    <Text style={styles.emptyText}>
+                      {searchQuery
+                        ? 'No approved places match your search.'
+                        : 'No approved places available to share yet.'}
+                    </Text>
+                  </View>
+                )}
               </View>
             )}
 

@@ -277,6 +277,7 @@ export default function TripDetailRouteScreen() {
           partnerName: chatRes.name || trip.title || `${trip.destination} Trip`,
           partnerAvatar: chatRes.avatar_url || trip.cover_url || '',
           destination: trip.destination || '',
+          tripId: String(trip.id),
         },
       });
     } else {

@@ -8,6 +8,7 @@
 import AsyncStorage from './safeStorage.js';
 import { INDIA_STATES_DATA } from '../data/indiaDestinations.js';
 import { resolveStateForCity } from './locationService.js';
+import { supabase, isSupabaseConfigured } from './supabaseClient.js';
 
 export const EXPLORE_SELECTED_STATE_KEY = '@maybewe_explore_selected_state';
 export const EXPLORE_LOCATION_PROMPTED_KEY = '@maybewe_explore_location_prompted';
@@ -292,8 +293,9 @@ export function filterApprovedListingsForState(listings, stateName, category) {
 }
 
 /**
- * Fetches approved Explore listings for a given state & category.
- * Currently returns an honest empty array because business onboarding has not started.
+ * Fetches approved Explore listings for a given state & category from the canonical `public.places` table.
+ * Strictly queries records where approval_status = 'approved' AND is_published = true.
+ * If offline or unconfigured, returns an honest empty array with zero mock/demo fallbacks.
  */
 export async function getApprovedExploreListings({ state, category } = {}) {
   const normalizedState = normalizeIndianStateName(state);
@@ -307,8 +309,106 @@ export async function getApprovedExploreListings({ state, category } = {}) {
     };
   }
 
-  // Future Supabase query hook goes here once admin-curated `explore_businesses`
-  // onboarding is launched. Strictly returns empty until then.
+  // Canonical query against public.places with strict publication filters
+  if (isSupabaseConfigured) {
+    try {
+      const categorySlug = category === EXPLORE_CATEGORIES.CAFE ? 'cafes' : 'restaurants';
+      
+      // Query canonical places with approved & published filters
+      const { data, error } = await supabase
+        .from('places')
+        .select(`
+          id,
+          name,
+          slug,
+          destination,
+          state,
+          description,
+          latitude,
+          longitude,
+          address,
+          min_price,
+          max_price,
+          currency,
+          rating,
+          review_count,
+          highlights,
+          best_time_to_visit,
+          opening_hours,
+          is_verified,
+          is_commercial,
+          approval_status,
+          is_published,
+          place_category_mappings!inner (
+            place_categories!inner (
+              slug,
+              name
+            )
+          ),
+          place_images (
+            image_url,
+            is_cover,
+            display_order
+          )
+        `)
+        .eq('state', normalizedState)
+        .eq('approval_status', EXPLORE_APPROVAL_STATUS.APPROVED)
+        .eq('is_published', true)
+        .eq('place_category_mappings.place_categories.slug', categorySlug);
+
+      if (error) {
+        // If approval_status column does not exist yet (pre-migration), gracefully return empty without throwing
+        console.warn('[Explore] Supabase error querying canonical places (graceful empty fallback):', error.message || error);
+        return {
+          items: [],
+          totalCount: 0,
+          state: normalizedState,
+          category: category || null,
+          source: 'PRE_MIGRATION_OR_EMPTY',
+          error: null,
+        };
+      }
+
+      if (Array.isArray(data) && data.length > 0) {
+        const normalizedItems = data.map((row) => ({
+          id: row.id,
+          business_name: row.name,
+          category: category,
+          state: row.state,
+          city: row.destination,
+          address: row.address || '',
+          description: row.description || '',
+          images: Array.isArray(row.place_images) ? row.place_images.map((img) => img.image_url) : [],
+          approval_status: row.approval_status,
+          is_published: row.is_published,
+          rating: row.rating,
+          review_count: row.review_count,
+          min_price: row.min_price,
+          max_price: row.max_price,
+        }));
+
+        return {
+          items: normalizedItems,
+          totalCount: normalizedItems.length,
+          state: normalizedState,
+          category: category || null,
+          source: 'DATABASE_APPROVED',
+        };
+      }
+    } catch (err) {
+      console.warn('[Explore] Exception querying approved explore listings:', err);
+      return {
+        items: [],
+        totalCount: 0,
+        state: normalizedState,
+        category: category || null,
+        source: 'EXCEPTION',
+        error: err,
+      };
+    }
+  }
+
+  // When unconfigured or without approved businesses: honest empty state (zero mock fallbacks)
   return {
     items: [],
     totalCount: 0,

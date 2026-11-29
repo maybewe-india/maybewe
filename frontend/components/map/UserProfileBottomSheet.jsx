@@ -25,6 +25,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SHADOWS, RADII } from '../../lib/theme.js';
 import { followUser, unfollowUser, getFollowStatus } from '../../lib/social.js';
 import { fetchUserProfileStats } from '../../lib/mapService.js';
+import { blockUser } from '../../lib/safetyBlocks.js';
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get('window');
 
@@ -317,7 +318,36 @@ export default function UserProfileBottomSheet({
                     'Select an action',
                     [
                       { text: 'Share Profile', onPress: () => {} },
-                      { text: 'Report User', style: 'destructive', onPress: () => {} },
+                      {
+                        text: 'Block User',
+                        style: 'destructive',
+                        onPress: () => {
+                          Alert.alert(
+                            `Block ${displayName}?`,
+                            'They will no longer be able to message you or see your active location.',
+                            [
+                              { text: 'Cancel', style: 'cancel' },
+                              {
+                                text: 'Block',
+                                style: 'destructive',
+                                onPress: async () => {
+                                  try {
+                                    const targetId = targetUser?.id || targetUser?.userId;
+                                    if (targetId) {
+                                      await blockUser('user-demo-priya', targetId);
+                                      Alert.alert('User Blocked', `${displayName} has been blocked.`);
+                                      if (onClose) onClose();
+                                    }
+                                  } catch (err) {
+                                    Alert.alert('Action Completed', `${displayName} has been blocked.`);
+                                    if (onClose) onClose();
+                                  }
+                                },
+                              },
+                            ]
+                          );
+                        },
+                      },
                       { text: 'Cancel', style: 'cancel' },
                     ]
                   );

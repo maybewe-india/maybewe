@@ -35,6 +35,35 @@ export async function blockUser(blockerId, blockedId) {
   if (!blockerId || !blockedId) throw new Error('Both user IDs required for block');
   if (blockerId === blockedId) throw new Error('Cannot block yourself');
 
+  // Supabase real database persistence
+  if (isSupabaseConfigured && blockerId) {
+    try {
+      const { data: existingDb, error: findErr } = await supabase
+        .from('user_blocks')
+        .select('id')
+        .eq('blocker_user_id', blockerId)
+        .eq('blocked_user_id', blockedId)
+        .maybeSingle();
+
+      if (!findErr && existingDb) {
+        return { success: true, alreadyBlocked: true };
+      }
+
+      const { error: insertErr } = await supabase.from('user_blocks').insert([
+        { blocker_user_id: blockerId, blocked_user_id: blockedId }
+      ]);
+
+      if (insertErr && insertErr.code !== '23505') {
+        throw new Error(insertErr.message || 'Failed to save block record');
+      }
+    } catch (err) {
+      if (err.message && !err.message.includes('unique')) {
+        throw err;
+      }
+    }
+  }
+
+  // Local storage synchronization
   const blocks = await getStoredBlocks();
   const existing = blocks.find(
     (b) => b.blocker_user_id === blockerId && b.blocked_user_id === blockedId
@@ -54,16 +83,6 @@ export async function blockUser(blockerId, blockedId) {
   blocks.push(newBlock);
   await saveStoredBlocks(blocks);
 
-  if (isSupabaseConfigured && blockerId) {
-    try {
-      await supabase.from('user_blocks').insert([
-        { blocker_user_id: blockerId, blocked_user_id: blockedId }
-      ]);
-    } catch (err) {
-      console.warn('Supabase blockUser fallback:', err);
-    }
-  }
-
   return { success: true, alreadyBlocked: false, block: newBlock };
 }
 
@@ -71,20 +90,23 @@ export async function blockUser(blockerId, blockedId) {
  * 2. Unblock a user
  */
 export async function unblockUser(blockerId, blockedId) {
+  if (!blockerId || !blockedId) throw new Error('Both user IDs required for unblock');
+
+  if (isSupabaseConfigured && blockerId) {
+    const { error } = await supabase.from('user_blocks').delete()
+      .eq('blocker_user_id', blockerId)
+      .eq('blocked_user_id', blockedId);
+
+    if (error) {
+      throw new Error(error.message || 'Failed to remove block from database');
+    }
+  }
+
   const blocks = await getStoredBlocks();
   const filtered = blocks.filter(
     (b) => !(b.blocker_user_id === blockerId && b.blocked_user_id === blockedId)
   );
-
   await saveStoredBlocks(filtered);
-
-  if (isSupabaseConfigured && blockerId) {
-    try {
-      await supabase.from('user_blocks').delete()
-        .eq('blocker_user_id', blockerId)
-        .eq('blocked_user_id', blockedId);
-    } catch (err) {}
-  }
 
   return { success: true };
 }
@@ -95,6 +117,20 @@ export async function unblockUser(blockerId, blockedId) {
  */
 export async function isUserBlocked(userAId, userBId) {
   if (!userAId || !userBId) return false;
+
+  if (isSupabaseConfigured) {
+    try {
+      const { data, error } = await supabase
+        .from('user_blocks')
+        .select('id')
+        .or(`and(blocker_user_id.eq.${userAId},blocked_user_id.eq.${userBId}),and(blocker_user_id.eq.${userBId},blocked_user_id.eq.${userAId})`)
+        .limit(1);
+
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return true;
+      }
+    } catch {}
+  }
 
   const blocks = await getStoredBlocks();
   return blocks.some(
@@ -108,6 +144,21 @@ export async function isUserBlocked(userAId, userBId) {
  * 4. Get list of blocked user IDs for a user
  */
 export async function getUserBlockedIds(userId) {
+  if (!userId) return [];
+
+  if (isSupabaseConfigured) {
+    try {
+      const { data, error } = await supabase
+        .from('user_blocks')
+        .select('blocked_user_id')
+        .eq('blocker_user_id', userId);
+
+      if (!error && Array.isArray(data)) {
+        return data.map((b) => b.blocked_user_id);
+      }
+    } catch {}
+  }
+
   const blocks = await getStoredBlocks();
   return blocks
     .filter((b) => b.blocker_user_id === userId)
@@ -115,11 +166,70 @@ export async function getUserBlockedIds(userId) {
 }
 
 /**
- * Get full list of blocked user entries for a user
+ * Get full list of blocked user entries for a user with rich profile info
  */
 export async function getBlockedUsers(userId) {
+  if (!userId) return [];
+
+  if (isSupabaseConfigured) {
+    try {
+      const { data, error } = await supabase
+        .from('user_blocks')
+        .select('id, blocker_user_id, blocked_user_id, created_at')
+        .eq('blocker_user_id', userId)
+        .order('created_at', { ascending: false });
+
+      if (!error && Array.isArray(data)) {
+        // Hydrate each blocked user with authoritative profile data
+        const enriched = await Promise.all(
+          data.map(async (row) => {
+            try {
+              const { data: u } = await supabase
+                .from('users')
+                .select('id, name, avatar_url, verification_status')
+                .eq('id', row.blocked_user_id)
+                .maybeSingle();
+
+              return {
+                ...row,
+                user: u || {
+                  id: row.blocked_user_id,
+                  name: `Traveler ${row.blocked_user_id?.slice(0, 6)}`,
+                  avatar_url: null,
+                  verification_status: 'unverified',
+                },
+              };
+            } catch {
+              return {
+                ...row,
+                user: {
+                  id: row.blocked_user_id,
+                  name: `Traveler ${row.blocked_user_id?.slice(0, 6)}`,
+                  avatar_url: null,
+                  verification_status: 'unverified',
+                },
+              };
+            }
+          })
+        );
+        return enriched;
+      }
+    } catch {}
+  }
+
+  // Local storage fallback
   const blocks = await getStoredBlocks();
-  return blocks.filter((b) => b.blocker_user_id === userId);
+  const userBlocks = blocks.filter((b) => b.blocker_user_id === userId);
+
+  return userBlocks.map((b) => ({
+    ...b,
+    user: {
+      id: b.blocked_user_id,
+      name: b.name || `Traveler ${b.blocked_user_id?.slice(0, 6)}`,
+      avatar_url: b.avatar_url || null,
+      verification_status: b.verification_status || 'unverified',
+    },
+  }));
 }
 
 /**

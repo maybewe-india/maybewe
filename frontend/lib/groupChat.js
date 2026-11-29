@@ -11,6 +11,7 @@ import { getTripById } from './tripPlanner.js';
 import { resolveDestinationImageUri } from './destinationImageResolver.js';
 import { logNotificationEvent } from './notifications.js';
 import { uploadMedia, isLocalMediaUri, deleteMedia, CANONICAL_BUCKETS } from './storage.js';
+import { getUserBlockedIds, isUserBlocked } from './safetyBlocks.js';
 
 const CHAT_GROUPS_KEY = '@maybewe_chat_groups_v1';
 const CHAT_MESSAGES_KEY = '@maybewe_chat_messages_v1';
@@ -181,7 +182,7 @@ const INITIAL_DEMO_REACTIONS = [
 ];
 
 // Helper: load stored groups
-async function getStoredGroups() {
+export async function getStoredGroups() {
   try {
     const raw = await AsyncStorage.getItem(CHAT_GROUPS_KEY);
     if (raw) return JSON.parse(raw);
@@ -262,6 +263,7 @@ export async function fetchConversations(userId = 'user-demo-priya') {
 
       if (!mErr && memberRows && memberRows.length > 0) {
         const localReads = await getStoredReads();
+        const blockedIds = await getUserBlockedIds(userId);
         const conversations = [];
         for (const row of memberRows) {
           const g = row.chat_groups;
@@ -331,19 +333,58 @@ export async function fetchConversations(userId = 'user-demo-priya') {
             }
           }
 
+          let partnerId = null;
+          let partnerName = g.name;
+          let partnerAvatar = g.avatar_url;
+          let partnerVerified = false;
+
+          if (g.is_direct) {
+            try {
+              const { data: otherMember } = await supabase
+                .from('chat_group_members')
+                .select('user_id')
+                .eq('group_id', g.id)
+                .neq('user_id', userId)
+                .limit(1)
+                .maybeSingle();
+
+              if (otherMember?.user_id) {
+                partnerId = otherMember.user_id;
+                // If this direct chat is with a blocked traveler, omit it from active inbox
+                if (blockedIds.includes(partnerId)) {
+                  continue;
+                }
+                const { data: uProfile } = await supabase
+                  .from('users')
+                  .select('id, name, avatar_url, verification_status')
+                  .eq('id', otherMember.user_id)
+                  .maybeSingle();
+                if (uProfile) {
+                  partnerName = uProfile.name || partnerName;
+                  partnerAvatar = uProfile.avatar_url || null;
+                  partnerVerified = uProfile.verification_status === 'verified';
+                }
+              }
+            } catch (err) {
+              console.warn('Error resolving direct chat partner in fetchConversations:', err);
+            }
+          }
+
           conversations.push({
             id: g.id,
-            name: g.name,
+            name: partnerName,
             description: g.description,
-            avatar_url: g.avatar_url,
+            avatar_url: partnerAvatar || null,
             is_direct: g.is_direct,
+            partner_id: partnerId,
             hangout_id: g.hangout_id,
             trip_id: g.trip_id,
-            destination: g.description?.includes('Goa') ? 'Goa' : 'Jaipur',
+            destination: g.is_direct ? null : (g.description?.includes('Goa') ? 'Goa' : null),
             last_message: lastMsgText,
             last_message_time: latestMsg?.created_at || g.updated_at,
             unread_count: unreadCount || 0,
             online: false, // Honored by real presence only
+            verified: partnerVerified,
           });
         }
         return conversations.sort((a, b) => new Date(b.last_message_time) - new Date(a.last_message_time));
@@ -361,6 +402,7 @@ export async function fetchConversations(userId = 'user-demo-priya') {
   const groups = await getStoredGroups();
   const messagesMap = await getStoredMessagesMap();
   const reads = await getStoredReads();
+  const localBlockedIds = await getUserBlockedIds(userId);
 
   // Filter groups where user is a member
   const userGroups = groups.filter((g) =>
@@ -401,6 +443,9 @@ export async function fetchConversations(userId = 'user-demo-priya') {
     if (g.is_direct) {
       const otherMember = g.members.find((m) => m.user_id !== userId) || g.members[0];
       if (otherMember) {
+        if (localBlockedIds.includes(otherMember.user_id)) {
+          return null;
+        }
         displayName = otherMember.name;
         displayAvatar = otherMember.avatar_url;
         isOnline = otherMember.online !== false;
@@ -424,7 +469,7 @@ export async function fetchConversations(userId = 'user-demo-priya') {
     };
   });
 
-  return formatted.sort((a, b) => new Date(b.last_message_time) - new Date(a.last_message_time));
+  return formatted.filter(Boolean).sort((a, b) => new Date(b.last_message_time) - new Date(a.last_message_time));
 }
 
 /**
@@ -504,7 +549,7 @@ export async function getOrCreateDirectChat(userId, targetUserId, targetUserInfo
     id: `direct-${Date.now()}`,
     name: targetUserInfo.name || 'Travel Companion',
     description: 'Direct traveler conversation',
-    avatar_url: targetUserInfo.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500',
+    avatar_url: targetUserInfo.avatar_url || null,
     creator_id: userId,
     hangout_id: null,
     trip_id: null,
@@ -1185,6 +1230,54 @@ export async function sendChatMessage({
     metadata: resolvedMetadata,
     created_at: new Date().toISOString(),
   };
+
+  // Safety Barrier: Check if communication in direct chat is blocked
+  try {
+    if (isSupabaseConfigured && isValidUUID(groupId) && isValidUUID(senderId)) {
+      const { data: grp } = await supabase
+        .from('chat_groups')
+        .select('is_direct')
+        .eq('id', groupId)
+        .maybeSingle();
+
+      if (grp?.is_direct) {
+        const { data: otherMem } = await supabase
+          .from('chat_group_members')
+          .select('user_id')
+          .eq('group_id', groupId)
+          .neq('user_id', senderId)
+          .limit(1)
+          .maybeSingle();
+
+        if (otherMem?.user_id) {
+          const blocked = await isUserBlocked(senderId, otherMem.user_id);
+          if (blocked) {
+            return {
+              success: false,
+              error: 'Cannot send message. Communication with this traveler is restricted.',
+            };
+          }
+        }
+      }
+    } else {
+      const groups = await getStoredGroups();
+      const group = groups.find((g) => g.id === groupId);
+      if (group?.is_direct && Array.isArray(group.members)) {
+        const other = group.members.find((m) => m.user_id !== senderId);
+        if (other?.user_id) {
+          const blocked = await isUserBlocked(senderId, other.user_id);
+          if (blocked) {
+            return {
+              success: false,
+              error: 'Cannot send message. Communication with this traveler is restricted.',
+            };
+          }
+        }
+      }
+    }
+  } catch (blockErr) {
+    console.warn('Error verifying block status in sendChatMessage:', blockErr);
+  }
 
   // If Supabase is connected with real database UUIDs
   if (isSupabaseConfigured && senderId && senderId !== 'system' && isValidUUID(groupId) && isValidUUID(senderId)) {
